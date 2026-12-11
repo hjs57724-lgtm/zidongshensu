@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """图形界面(本地网页): 浏览器里选订单/选差评, 点按钮执行."""
-import configparser, json, os, queue, re, socket, sys, threading, time, traceback, webbrowser
+import json, os, queue, re, socket, sys, threading, time, traceback, webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -94,7 +94,7 @@ def call(fn, timeout=900):
 
 # ---------------- 配置读写(保留注释, 只改值)
 def read_ini():
-    cp = configparser.ConfigParser()
+    cp = core.new_config_parser()
     cp.read(INI, encoding="utf-8-sig")
     out = {}
     for sec in cp.sections():
@@ -110,6 +110,8 @@ def patch_ini(updates):
         text = ""
     lines = text.splitlines()
     for sec, key, val in updates:
+        # ini 一项只能占一行: 换行改成空格, 否则下次读配置直接报错
+        val = " ".join(str(val if val is not None else "").splitlines()).strip()
         cur = None
         hit = False
         for i, ln in enumerate(lines):
@@ -516,25 +518,22 @@ def eval_action(page, row, o, dry):
         return "skip"
 
     head = str(row.get("goodsName") or "")[:12]
+    if not order_sn:
+        # 以前会按商品名找, 同一商品有多条评价时会点错; 没订单号就不做
+        push_log("  这条评价没有订单号(%s), 无法确定是哪一行, 跳过" % head)
+        return "skip"
     target = None
-    for attempt in range(3):
-        cards = page.locator("[data-testid=beast-core-table-middle-body]")
-        target = cards.filter(has_text=order_sn).first if order_sn else cards.filter(has_text=head).first
-        links = target.locator("[data-testid=beast-core-button-link]")
-        txts = []
-        try:
-            txts = [t.strip() for t in links.all_inner_texts()]
-        except Exception:
-            txts = []
-        idx = next((i for i, t in enumerate(txts) if o["action"] in t), -1)
-        if idx >= 0:
-            core.nap(page, 400, 0.8)
-            links.nth(idx).click()
+    for attempt in range(2):
+        target = core.find_row_paging(page, [order_sn], o["action"], o.get("pages") or 10)
+        if target is not None:
             break
         core.nap(page, 1500)
-    else:
-        push_log("  没找到「%s」(该行按钮: %s)" % (o["action"], txts[:5] or "空"))
+    if target is None:
+        push_log("  页面上没找到订单 %s 唯一的一行(含「%s」), 跳过" % (order_sn, o["action"]))
         return "skip"
+    links = core._action_links(target, o["action"])
+    core.nap(page, 400, 0.8)
+    links.first.click()
 
     modal = page.locator("[data-testid=beast-core-modal-inner]").filter(has_text=o["dialog"])
     try:
@@ -630,7 +629,8 @@ def j_eval_run(pw, payload):
         "text": payload.get("text") or "",
         "random_type": payload.get("random_type")
                         if payload.get("random_type") is not None
-                        else str(cfg.get("举报", {}).get("random_type", "1")).strip() in ("1", "true", "yes"),
+                        else str(cfg.get("举报", {}).get("random_type", "0")).strip() in ("1", "true", "yes"),
+        "pages": int((payload or {}).get("pages") or cfg.get("举报", {}).get("pages") or 10),
     }
     delay = payload.get("delay") or "2,4"
     dry = bool(payload.get("dry"))
@@ -967,7 +967,22 @@ class H(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
 
+    def _trusted(self):
+        """只接受本机控制台自己的请求: Host 必须是本机; 带 Origin 的(浏览器跨站请求)必须是本机页面.
+        防止你浏览器里开着的其它网站偷偷调接口触发真跑, 或用 DNS 重绑定读到 cookie."""
+        port = self.server.server_address[1]
+        ok_hosts = {"127.0.0.1:%d" % port, "localhost:%d" % port}
+        host = (self.headers.get("Host") or "").strip().lower()
+        if host not in ok_hosts:
+            return False
+        origin = (self.headers.get("Origin") or "").strip().lower()
+        if origin and origin not in {"http://" + h for h in ok_hosts}:
+            return False
+        return True
+
     def do_GET(self):
+        if not self._trusted():
+            return self._send(403, {"ok": False, "msg": "forbidden"})
         if self.path.startswith("/api/log"):
             q = self.path.split("after=")
             after = int(q[1].split("&")[0]) if len(q) > 1 and q[1].split("&")[0].isdigit() else 0
@@ -988,12 +1003,16 @@ class H(BaseHTTPRequestHandler):
                 "cookie_set": bool(ck),
                 "mall": {"name": cfg.get("店铺", {}).get("name", ""),
                          "id": cfg.get("店铺", {}).get("id", "")},
-                "settings": cfg,
+                "settings": _public_settings(cfg),
                 "version": VER,
             })
         return self._send(200, PAGE, "text/html; charset=utf-8")
 
     def do_POST(self):
+        if not self._trusted():
+            return self._send(403, {"ok": False, "msg": "forbidden"})
+        if "application/json" not in (self.headers.get("Content-Type") or "").lower():
+            return self._send(415, {"ok": False, "msg": "need json"})
         n = int(self.headers.get("Content-Length") or 0)
         try:
             payload = json.loads(self.rfile.read(n) or b"{}")
@@ -1073,6 +1092,14 @@ class H(BaseHTTPRequestHandler):
         return self._send(404, {"ok": False, "msg": "no route"})
 
 
+def _public_settings(cfg):
+    """给界面的设置: 不带登录 cookie"""
+    out = {sec: dict(kv) for sec, kv in cfg.items()}
+    if "cookie" in out.get("账号", {}):
+        out["账号"]["cookie"] = "(已设置)" if out["账号"]["cookie"] else ""
+    return out
+
+
 def free_port(start=8765):
     for p in range(start, start + 40):
         s = socket.socket()
@@ -1108,7 +1135,8 @@ def main():
     print(" 飞鸟复刻 控制台:  " + url)
     print(" 关闭本窗口即退出")
     print("=" * 52)
-    threading.Timer(0.8, lambda: webbrowser.open(url)).start()
+    if os.environ.get("FLY_NO_BROWSER") != "1":   # 启动器自己会开窗口, 别再多开一个
+        threading.Timer(0.8, lambda: webbrowser.open(url)).start()
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

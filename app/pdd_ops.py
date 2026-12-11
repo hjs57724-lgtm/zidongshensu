@@ -26,11 +26,12 @@ UA_WORKBENCH = ("Mozilla/5.0 (Windows NT 10.0; WOW64) AppleWebKit/537.36 (KHTML,
                 "Chrome/75.0.4.45 Safari/537.36 PddWorkbench-Online PddBrowser pdd_windows_version/2.6.0.26")
 
 DEFAULTS = {
-    "account": {"cookie": "", "profile": "userdata", "ua": "workbench", "delay": "2,4"},
+    "account": {"cookie": "", "profile": "userdata", "ua": "workbench", "channel": "bundled", "delay": "2,4"},
     "appeal": {"kind": "货款申诉", "amount": "auto", "max": "3", "delay": "2,4",
                "msg_货款": "买家申请仅退款未退货，商品已正常发出且物流已签收，货款不应退，请平台核实。{goodsSpec}",
                "msg_运费": "消费者无理由退货，退货运费不应由商家承担，请平台核实。{goodsSpec}"},
     "report": {"type": "利用评价要挟", "max": "3", "pages": "3", "delay": "2,4",
+               "scores": "1,2", "days": "90", "random_type": "0",
                "msg": "尊敬的拼多多平台，买家恶意发差评要挟，说法不实，望您维护电商秩序删了它哈。"},
 }
 
@@ -54,6 +55,58 @@ def is_reported(row):
 
 
 COMPLAIN_URL = BASE + "/aftersales/customer_complain_appeal?from=list"
+
+
+def find_row(page, key, action=None):
+    """找只属于 key(订单号/工单号)的那一行.
+    宁可找不到(返回 None, 跳过), 也不能点到别人的行:
+      1) 含 key 的最内层 <tr>, 必须唯一;
+      2) 若该行里没有 action 按钮, 退到含 key 的卡片(table-middle-body), 卡片里 action 按钮也必须唯一."""
+    key = str(key or "").strip()
+    if not key:
+        return None
+    try:
+        rows = page.locator("tr", has_text=key)
+        inner = rows.filter(has_not=page.locator("tr", has_text=key))
+        n = inner.count()
+        if n > 1:
+            say("  ! 有 %d 行都含「%s」, 分不清是哪条, 跳过" % (n, key))
+            return None
+        if n == 1:
+            row = inner.first
+            if not action or _action_links(row, action).count():
+                return row
+        cards = page.locator("[data-testid=beast-core-table-middle-body]").filter(has_text=key)
+        if cards.count() == 1 and action:
+            links = _action_links(cards.first, action)
+            if links.count() == 1:
+                return cards.first
+    except Exception as e:
+        say("  定位行失败: " + str(e)[:60])
+    return None
+
+
+def _action_links(scope, action):
+    return scope.locator("[data-testid=beast-core-button-link]").filter(has_text=action)
+
+
+def find_row_paging(page, keys, action=None, max_pages=10):
+    """当前页找不到就往后翻页找(列表是多页抓的, 目标可能不在第 1 页)"""
+    keys = [k for k in keys if k]
+    for i in range(max(1, int(max_pages))):
+        for k in keys:
+            row = find_row(page, k, action)
+            if row is not None:
+                return row
+        nxt = page.get_by_test_id("beast-core-pagination-next")
+        try:
+            if not nxt.count() or nxt.first.is_disabled():
+                break
+            nxt.first.click(timeout=5000)
+            nap(page, 1500)
+        except Exception:
+            break
+    return None
 
 
 def collect_complaints(page, max_pages=3):
@@ -172,15 +225,11 @@ def _complaint_impl(page, item, cfg, dry, holder):
     sn = str(item.get("ticketSn") or "")
     say("客诉工单", sn, "| 订单", item.get("orderSn"))
 
-    row = page.locator("tr", has_text=sn).first
-    if not row.count():
-        order_sn = str(item.get("orderSn") or "")
-        if order_sn:
-            row = page.locator("tr", has_text=order_sn).first
-    if not row.count():
-        row = page.locator("tr", has_text=sn[:12]).first
-    if not row.count():
-        raise RuntimeError("列表里没找到工单行 " + sn)
+    # 只按完整工单号找; 订单号可能对应多张工单, 只有唯一时才用. 不再按前缀模糊匹配
+    row = find_row_paging(page, [sn, str(item.get("orderSn") or "")], "查看详情",
+                          int(a.get("max_pages") or 10))
+    if row is None:
+        raise RuntimeError("列表里没找到唯一的工单行 " + sn + " (为防止申诉错工单, 已跳过)")
 
     acts = []
     try:
@@ -444,7 +493,7 @@ def _complaint_impl(page, item, cfg, dry, holder):
             nap(fp, 2200)
         except Exception as e:
             say("  点「确认并提交」失败: " + str(e)[:60])
-            break
+        break  # 只点一次, 防止按钮还没消失时重复提交
 
     nap(fp, 2500)
     try:
@@ -591,14 +640,24 @@ def say(*a):
             pass
 
 
+# 设置.ini 用中文段名, 代码内部用英文键; 两种写法都认
+SECTION_ALIASES = {"account": ("账号", "account"), "appeal": ("申诉", "appeal"), "report": ("举报", "report")}
+
+
+def new_config_parser():
+    """关闭 % 插值: 话术里写「100%」不会让读配置报错"""
+    return configparser.ConfigParser(interpolation=None)
+
+
 def load_cfg(path):
-    cp = configparser.ConfigParser()
+    cp = new_config_parser()
     cp.read(path, encoding="utf-8-sig")
     out = {}
     for sec, kv in DEFAULTS.items():
         out[sec] = dict(kv)
-        if cp.has_section(sec):
-            out[sec].update({k: v.strip() for k, v in cp.items(sec)})
+        for name in SECTION_ALIASES.get(sec, (sec,)):
+            if cp.has_section(name):
+                out[sec].update({k: v.strip() for k, v in cp.items(name)})
     return out
 
 
@@ -632,8 +691,13 @@ def sleep_between(cfg, factor=1.0):
 
 def cookie_list(s):
     out = []
-    for part in [p.strip() for p in (s or "").split(";") if p.strip()]:
+    parts = [p.strip() for p in (s or "").split(";") if p.strip()]
+    if len(parts) == 1 and "=" not in parts[0]:
+        # 只粘了 PASS_ID 的值
+        parts = ["PASS_ID=" + parts[0]]
+    for part in parts:
         if "=" not in part:
+            say("cookie 片段没有「=」, 已忽略:", part[:12])
             continue
         k, v = part.split("=", 1)
         out.append({"name": k.strip(), "value": v.strip(), "domain": ".pinduoduo.com", "path": "/"})
@@ -703,18 +767,33 @@ def open_page(pw, cfg, headed=True):
     page = ctx.pages[0] if ctx.pages else ctx.new_page()
     page.set_default_timeout(15000)
 
-    def _on_dialog(d):
+    def _hook(pg):
         try:
-            say("  [浏览器弹窗] %s -> 自动确定" % (d.message or "")[:60])
-            d.accept()
+            pg.on("dialog", _on_dialog)
         except Exception:
             pass
 
+    _hook(page)
     try:
-        page.on("dialog", _on_dialog)
+        ctx.on("page", _hook)   # 新标签页(售后详情/申诉表单)也要挂上
     except Exception:
         pass
     return ctx, page
+
+
+def _on_dialog(d):
+    """alert 只能点确定; confirm/prompt 是在问「要不要做」, 默认取消, 免得替人确认了意料外的操作"""
+    try:
+        kind = getattr(d, "type", "") or ""
+        msg = (d.message or "")[:60]
+        if kind in ("alert", "beforeunload"):
+            say("  [浏览器弹窗:%s] %s -> 确定" % (kind, msg))
+            d.accept()
+        else:
+            say("  [浏览器弹窗:%s] %s -> 已取消(为安全起见不自动确认)" % (kind, msg))
+            d.dismiss()
+    except Exception:
+        pass
 
 
 def check_login(page):
@@ -1027,13 +1106,24 @@ def resolve_amount(cfg, amount_arg, check_list, kind):
         return None
     if raw.lower() == "auto":
         v = check_list.get(kind)
+        if v is None and kind:
+            # 名字可能是「货款」「运费申诉-退货运费」之类, 只认同一类型
+            head = str(kind)[:2]
+            hits = [val for name, val in check_list.items() if head and head in name]
+            if len(hits) == 1:
+                v = hits[0]
         if v is None:
-            v = next(iter(check_list.values()), None)
+            say("  ! 没拿到「%s」的可申诉上限 %s, 金额留空" % (kind, list(check_list) or ""))
         return v
     try:
-        return float(raw)
+        v = float(raw)
     except ValueError:
-        return check_list.get(kind)
+        say("  ! 金额「%s」不是数字, 金额留空(不会自动拉满)" % raw)
+        return None
+    if v < 0:
+        say("  ! 金额不能为负, 金额留空")
+        return None
+    return v
 
 
 def scroll_page(page, downs=6, ups=3):
@@ -1124,6 +1214,47 @@ def _submit_appeal(page, order_sn):
     raise RuntimeError("没找到提交按钮")
 
 
+def _page_has_order(page, order_sn):
+    if not order_sn:
+        return True
+    try:
+        if order_sn in (page.url or ""):
+            return True
+        return page.get_by_text(order_sn).count() > 0
+    except Exception:
+        return False
+
+
+SUCCESS_RE = re.compile("提交成功|申诉成功|已提交申诉|申诉已提交|等待平台审核|审核中")
+
+
+def _verify_page_form(page, order_sn):
+    """整页表单(没有弹窗)的提交校验: 必须看到成功提示, 或表单输入框消失且没有报错"""
+    nap(page, 2500)
+    try:
+        if page.get_by_text(SUCCESS_RE).count():
+            return True, "页面出现成功提示"
+    except Exception:
+        pass
+    still = 0
+    try:
+        still = (page.locator("[data-testid=beast-core-textArea-htmlInput]").count()
+                 + page.locator("[data-testid=beast-core-inputNumber-htmlInput]").count())
+    except Exception:
+        still = 1
+    err = ""
+    try:
+        e = page.locator("[data-testid*=form-item-error], [data-testid*=toast]")
+        if e.count() and e.first.is_visible():
+            err = (e.first.inner_text() or "")[:120].replace(chr(10), " ")
+    except Exception:
+        pass
+    if not still and not err:
+        return True, "表单已消失"
+    _shot_fail(page, order_sn, "fail")
+    return False, err or "表单还在, 没看到成功提示"
+
+
 def _verify_submitted(page, order_sn):
     """提交后校验: 弹窗关闭视为成功; 仍开着则抓错误文案"""
     nap(page, 2200)
@@ -1159,17 +1290,25 @@ def appeal_fill_submit(page, cfg, item, amount, dry, order_sn=None, spec=None, k
         price = resolve_amount(cfg, amount, a.get("_check_list") or {}, kind)
         say("  金额策略: %s -> %s" % (a.get("amount", "auto"), price))
 
-    # 若「发起申诉」打开的是新标签页, 切过去接管
+    # 若「发起申诉」打开的是新标签页, 切过去接管 —— 但只接管能看到本订单号的那一页,
+    # 免得切到之前遗留的别的订单页面上填单提交
     try:
         pages = page.context.pages
         if len(pages) > 1:
             last = pages[-1]
             if last is not page:
                 last.wait_for_load_state("domcontentloaded", timeout=8000)
-                say("  切换到新打开的页面: " + last.url[:60])
-                page = last
+                if _page_has_order(last, order_sn):
+                    say("  切换到新打开的页面: " + last.url[:60])
+                    page = last
+                else:
+                    say("  最后打开的标签页看不到订单 %s, 不切换: %s" % (order_sn, last.url[:60]))
     except Exception as e:
         say("  检查新页面失败: " + str(e)[:60])
+    if order_sn and not _page_has_order(page, order_sn):
+        _shot_fail(page, order_sn, "wrongpage")
+        say("  ! 当前页面上找不到订单号 %s, 为防止填错单已停止" % order_sn)
+        return "fail"
 
     # 等表单渲染(最多 10s)
     for _ in range(10):
@@ -1181,7 +1320,8 @@ def appeal_fill_submit(page, cfg, item, amount, dry, order_sn=None, spec=None, k
     scope = page.locator("[data-testid=beast-core-modal-body]")
     if not (scope.count() and scope.first.is_visible()):
         scope = page
-    say("  表单范围: %s" % ("弹窗" if scope is not page else "整页"))
+    is_modal = scope is not page
+    say("  表单范围: %s" % ("弹窗" if is_modal else "整页"))
 
     has_form = (page.locator("[data-testid=beast-core-textArea-htmlInput]").count()
                 or page.locator("[data-testid=beast-core-inputNumber-htmlInput]").count())
@@ -1292,10 +1432,17 @@ def appeal_fill_submit(page, cfg, item, amount, dry, order_sn=None, spec=None, k
     except Exception as e:
         say("  提交按钮没找到: " + str(e)[:80])
         return "fail"
-    okd, why = verify_submitted(page, page.locator("[data-testid=beast-core-modal-inner]"))
+    okd, why = verify_submitted(page, page.locator("[data-testid=beast-core-modal-inner]") if is_modal else None)
     if okd:
         say("  ok 已提交 (%s)" % why)
         return "ok"
+    if not is_modal:
+        okd3, why3 = _verify_page_form(page, order_sn)
+        if okd3:
+            say("  ok 已提交 (%s)" % why3)
+            return "ok"
+        say("  提交未确认: " + (why3 or "无文案"))
+        return "fail"
     okd2, msg = _verify_submitted(page, order_sn)
     if okd2:
         say("  ok 已提交 (弹窗已关闭)")
@@ -1386,8 +1533,11 @@ def run_appeal(cfg, amount, dry, limit):
                 if cap and done >= cap:
                     break
                 try:
-                    appeal_one(page, cfg, it, amount, dry)
-                    done += 1
+                    res = appeal_one(page, cfg, it, amount, dry)
+                    if res in ("ok", "dry"):
+                        done += 1
+                    else:
+                        say("  结果: %s (不计入成功)" % res)
                 except PWTimeout as e:
                     say("  跳过(元素超时):", str(e)[:100])
                 except Exception as e:
@@ -1522,12 +1672,21 @@ def report_one(page, cfg, row, dry):
     if is_reported(row):
         say("已举报过, 跳过", order_sn)
         return "skip"
+    want = [x.strip() for x in str(r.get("scores") or "").split(",") if x.strip()]
+    if want and str(row.get("descScore")) not in want:
+        say("  描述分 %s 不在 %s 里, 跳过 %s" % (row.get("descScore"), want, order_sn))
+        return "skip"
+    if not order_sn:
+        say("  没有订单号, 无法确定是哪条评价, 跳过")
+        return "skip"
     say("举报", order_sn, "|", str(row.get("goodsName") or "")[:24])
 
-    body = page.get_by_test_id("beast-core-table-middle-body")
-    target = body.filter(has_text=order_sn).first if order_sn else body.first
+    target = find_row_paging(page, [order_sn], "举报", int(r.get("pages") or 3))
+    if target is None:
+        say("  页面上没找到这条评价的唯一一行, 跳过(防止举报错评价)")
+        return "skip"
     nap(page, 400, 0.8)
-    link = target.get_by_test_id("beast-core-button-link").get_by_text("举报")
+    link = _action_links(target, "举报")
     if not link.count():
         say("  未找到举报链接")
         return "skip"
@@ -1543,7 +1702,14 @@ def report_one(page, cfg, row, dry):
             close.first.click()
         return "dry"
 
-    modal.get_by_test_id("beast-core-radio").get_by_text(r["type"]).click()
+    radios = modal.get_by_test_id("beast-core-radio")
+    if str(r.get("random_type") or "0").strip() in ("1", "true", "yes"):
+        opts = [t.strip() for t in radios.all_inner_texts() if t.strip()]
+        pick = random.choice(opts) if opts else r["type"]
+        radios.filter(has_text=pick).first.click()
+        say("  类型(随机): " + pick)
+    else:
+        radios.get_by_text(r["type"]).first.click()
     sleep_between(parse_delay(r["delay"]), 0.5)
     modal.get_by_test_id("beast-core-textArea-htmlInput").fill(
         r.get("msg", DEFAULTS["report"]["msg"]))
@@ -1584,28 +1750,31 @@ def run_report(cfg, dry, limit):
             r = cfg["report"]
             cap = limit or int(r.get("max") or 0)
             max_pages = int(r.get("pages") or 3)
-            done = pages = 0
-            while True:
-                for row in fetch_reviews(page):
-                    if cap and done >= cap:
-                        break
-                    st = report_one(page, cfg, row, dry)
-                    if st == "limit":
-                        say("结束(触达上限)")
-                        return 0
-                    if st in ("ok", "dry"):
-                        done += 1
-                    sleep_between(parse_delay(r["delay"]), 1.2)
+            want = [x.strip() for x in str(r.get("scores") or "").split(",") if x.strip()]
+            if not want:
+                say("设置.ini [举报] scores 为空, 为防止举报好评, 默认只处理 1,2 星")
+                want = ["1", "2"]
+                r["scores"] = "1,2"
+            rows = fetch_reviews(page, max_pages, want=want, need=cap, days=r.get("days"))
+            rows = [x for x in rows if str(x.get("descScore")) in want]
+            say("符合 %s 星的评价 %d 条" % (",".join(want), len(rows)))
+            done = 0
+            for row in rows:
                 if cap and done >= cap:
                     break
-                nxt = page.get_by_test_id("beast-core-pagination-next")
-                if not nxt.count() or nxt.first.is_disabled():
-                    break
-                nxt.first.click()
-                nap(page, 1500)
-                pages += 1
-                if pages >= max_pages:
-                    break
+                # fetch_reviews 翻到了后面的页, 回到第 1 页再逐条找
+                try:
+                    apply_review_filters(page, want, r.get("days"))
+                    st = report_one(page, cfg, row, dry)
+                except Exception as e:
+                    say("  跳过(异常):", str(e)[:120])
+                    st = "fail"
+                if st == "limit":
+                    say("结束(触达上限)")
+                    return 0
+                if st in ("ok", "dry"):
+                    done += 1
+                sleep_between(parse_delay(r["delay"]), 1.2)
             say("结束, 处理", done, "条")
             return 0
         finally:
