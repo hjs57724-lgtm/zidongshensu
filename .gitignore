@@ -1,0 +1,20 @@
+# 运行时/依赖（不入库）
+python/
+ms-playwright/
+_pyi/
+userdata*/
+_tmp/
+*.exe
+*.zip
+*.log
+__pycache__/
+*.pyc
+
+# 本地凭证（务必不要提交）
+设置.local.ini
+cookies.txt
+
+# 截图/诊断
+pics/*.png
+diag-*.png
+ui-*.png
