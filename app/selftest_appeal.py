@@ -13,7 +13,7 @@ os.makedirs(os.environ["TEMP"], exist_ok=True)
 import pdd_ops as c
 from playwright.sync_api import sync_playwright
 
-cp = configparser.ConfigParser()
+cp = configparser.ConfigParser(interpolation=None)
 cp.read(os.path.join(ROOT, "设置.ini"), encoding="utf-8-sig")
 acc = cp["账号"] if cp.has_section("账号") else {}
 sec = cp["申诉"] if cp.has_section("申诉") else {}
