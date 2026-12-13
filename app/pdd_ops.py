@@ -57,6 +57,344 @@ def is_reported(row):
 COMPLAIN_URL = BASE + "/aftersales/customer_complain_appeal?from=list"
 
 
+# ------------------------------------------------------------- 平台弹验证(滑块/验证码)时等人
+# 程序不碰验证本身: 只发现它、把页面提到最前面、提醒你, 然后一直等你在浏览器里手动做完.
+# 等的时候和等超时后, 页面都不关.
+class HumanCheck(RuntimeError):
+    """平台验证没在规定时间里做完(或做完后没看到提交成功): 这一单待人工处理, 页面要留着"""
+
+
+HUMAN_ALERT = None        # 控制台挂上: fn(event, info), event = start / done / timeout
+VERIFY_WAIT = 600         # 默认等 10 分钟, 设置.ini [申诉] verify_wait 可改
+VERIFY_RE = ("安全验证|完成验证|请验证|验证码|人机验证|身份验证|短信验证|滑块|向右滑动|拖动.{0,6}完成|"
+             "拼图|依次点击|请按住|请点击.{0,8}图")
+_VERIFY_JS = r"""(src) => {
+  const re = new RegExp(src);
+  const vis = (e) => { if (!e) return false; const r = e.getBoundingClientRect(); const s = getComputedStyle(e);
+    return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none' && s.opacity !== '0'; };
+  for (const f of document.querySelectorAll('iframe')) {
+    const u = f.getAttribute('src') || '';
+    if (/captcha|verify/i.test(u) && vis(f)) return 'iframe';
+  }
+  const sel = '[class*=captcha i],[id*=captcha i],[class*=geetest i],[class*=slider-verify i],[class*=verify-code i],[class*=verifycode i]';
+  for (const e of document.querySelectorAll(sel)) if (vis(e)) return 'captcha';
+  if (!document.body) return '';
+  const w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  while (w.nextNode()) {
+    const t = (w.currentNode.nodeValue || '').trim();
+    if (t && t.length <= 40 && re.test(t) && vis(w.currentNode.parentElement)) return t.slice(0, 30);
+  }
+  return '';
+}"""
+
+
+def set_verify_wait(v):
+    """设置里的 verify_wait(秒); 写错或太短按 10 分钟, 最短 1 分钟, 最长 1 小时"""
+    global VERIFY_WAIT
+    try:
+        VERIFY_WAIT = min(3600, max(60, int(float(str(v).strip()))))
+    except Exception:
+        VERIFY_WAIT = 600
+    return VERIFY_WAIT
+
+
+def human_check_on(page):
+    """页面(含 iframe)上有没有平台验证; 有就返回一句描述, 没有返回空"""
+    words = VERIFY_RE
+    for fr in page.frames:
+        try:
+            hit = fr.evaluate(_VERIFY_JS, words)
+        except Exception:
+            continue
+        if hit:
+            return hit
+    return ""
+
+
+def _human_alert(event, info):
+    if HUMAN_ALERT:
+        try:
+            HUMAN_ALERT(event, info)
+        except Exception:
+            pass
+
+
+def wait_human(page, key, where, timeout=None):
+    """有验证就等人做完. 没有验证返回 False; 做完返回 True; 超时抛 HumanCheck(页面留着).
+    只等, 不点验证、不拖滑块、不填验证码."""
+    try:
+        hit = human_check_on(page)
+    except Exception:
+        hit = ""
+    if not hit:
+        return False
+    t = int(timeout or VERIFY_WAIT)
+    say("  ! %s出现平台验证(%s), 请在浏览器里手动完成. 我等你 %d 分钟, 页面不会关" % (where, hit, max(1, t // 60)))
+    try:
+        page.bring_to_front()
+    except Exception:
+        pass
+    info = {"key": str(key or ""), "where": where, "hit": hit, "wait": t, "since": time.time()}
+    _human_alert("start", info)
+    end = time.time() + t
+    gone = 0
+    while time.time() < end:
+        try:
+            page.wait_for_timeout(1500)
+        except Exception:
+            _human_alert("timeout", info)
+            raise HumanCheck("等验证时页面被关掉了, 这一单没提交成功, 请重新申诉")
+        try:
+            on = human_check_on(page)
+        except Exception:
+            on = "?"
+        gone = 0 if on else gone + 1
+        if gone >= 2:          # 连续两次看不到才算做完, 防止验证刷新的一瞬间误判
+            break
+    else:
+        _human_alert("timeout", info)
+        raise HumanCheck("平台验证 %d 分钟内没做完, 这一单标为「待人工验证」, 页面留着没关" % max(1, t // 60))
+    _human_alert("done", info)
+    say("  ok 验证已完成(用时 %d 秒), 接着做" % int(time.time() - info["since"]))
+    return True
+
+
+class NeedManual(HumanCheck):
+    """表单有一步没做成(原因/金额/图): 不提交, 这一单「需人工处理」, 页面留着"""
+    code = "manual"
+
+
+HumanCheck.code = "verify"
+
+_PUNCT = re.compile(r"[\s，,。.：:！!？?、;；()（）【】\[\]\"“”'‘’\-—_/／>＞]+")
+
+
+def _norm(t):
+    t = str(t or "")
+    t = "".join(chr(ord(c) - 0xFEE0) if 0xFF01 <= ord(c) <= 0xFF5E else c for c in t)   # 全角 -> 半角
+    return _PUNCT.sub("", t)
+
+
+def best_match(want, cands):
+    """按看得见的文字找最像的选项: 去掉空格标点后完全一样 > 互相包含(至少 2 个字). 找不到返回 None"""
+    w = _norm(want)
+    if not w:
+        return None
+    cs = [c for c in cands if _norm(c)]
+    for c in cs:
+        if _norm(c) == w:
+            return c
+    part = [c for c in cs if (w in _norm(c) or (_norm(c) in w and len(_norm(c)) >= 2))]
+    part.sort(key=lambda c: abs(len(_norm(c)) - len(w)))
+    return part[0] if part else None
+
+
+def _visible(loc):
+    try:
+        return loc.count() and loc.first.is_visible()
+    except Exception:
+        return False
+
+
+def _wait_visible(page, loc, ms=4000):
+    end = time.time() + ms / 1000.0
+    while time.time() < end:
+        if _visible(loc):
+            return True
+        page.wait_for_timeout(250)
+    return False
+
+
+def _lines(loc):
+    try:
+        return [x.strip() for x in loc.first.inner_text().split("\n") if x.strip()]
+    except Exception:
+        return []
+
+
+_IS_ON_JS = """e => { const i = e.matches('input') ? e : e.querySelector('input');
+  if (i && (i.type === 'checkbox' || i.type === 'radio')) return i.checked;
+  const a = e.getAttribute('aria-checked') || (e.querySelector('[aria-checked]') || {getAttribute: () => null}).getAttribute('aria-checked');
+  if (a !== null) return a === 'true';
+  return /(^|[-_ ])(checked|active|selected)/i.test(e.className + ' ' + Array.from(e.querySelectorAll('*')).map(x => x.className).join(' '));
+}"""
+
+
+def _is_on(loc):
+    try:
+        return bool(loc.evaluate(_IS_ON_JS))
+    except Exception:
+        return False
+
+
+def pick_reason(page, form, want):
+    """选申诉原因. 支持 级联(可写 A>B 两级) / 下拉 / 单选; 选完回读确认. 返回 (成功?, 说明)"""
+    path = [x.strip() for x in re.split(r"[>＞]", str(want or "")) if x.strip()]
+    if not path:
+        return False, "设置里没写申诉原因"
+    casc = form.locator("[data-testid=beast-core-cascader-htmlInput]")
+    if not casc.count():
+        casc = page.locator("[data-testid=beast-core-cascader-htmlInput]")
+    if casc.count():
+        last = ""
+        for attempt in range(2):
+            try:
+                col0 = page.locator("[data-testid=beast-core-cascader-list-wrapper-0]")
+                if not _visible(col0):
+                    casc.first.click(timeout=6000)
+                if not _wait_visible(page, col0, 4000):
+                    last = "点了原因框, 选项列表没出来"
+                    continue
+                chosen = []
+                lvl = 0
+                for w in path:
+                    col = page.locator("[data-testid=beast-core-cascader-list-wrapper-%d]" % lvl)
+                    _wait_visible(page, col, 3000)
+                    opts = _lines(col)
+                    hit = best_match(w, opts)
+                    if not hit and lvl == 0 and len(path) == 1:
+                        # 可能藏在某个大类下面: 逐个展开第一列找第二列(只展开, 最后会回读确认)
+                        for parent in opts[:12]:
+                            col.first.get_by_text(parent, exact=True).first.click(timeout=4000)
+                            page.wait_for_timeout(500)
+                            col1 = page.locator("[data-testid=beast-core-cascader-list-wrapper-1]")
+                            if not _visible(col1):
+                                if not _visible(col0):
+                                    casc.first.click(timeout=6000)
+                                    _wait_visible(page, col0, 3000)
+                                continue
+                            h1 = best_match(w, _lines(col1))
+                            if h1:
+                                chosen.append(parent)
+                                col, hit, lvl = col1, h1, 1
+                                break
+                    if not hit:
+                        return False, "选项里没有「%s」, 能选的有: %s" % (w, " / ".join(opts[:10]) or "空")
+                    col.first.get_by_text(hit, exact=True).first.click(timeout=5000)
+                    page.wait_for_timeout(600)
+                    chosen.append(hit)
+                    lvl += 1
+                nxt = page.locator("[data-testid=beast-core-cascader-list-wrapper-%d]" % lvl)
+                if _visible(nxt):
+                    more = _lines(nxt)
+                    page.keyboard.press("Escape")
+                    return False, "「%s」下面还要再选一级(%s), 在设置里写成「%s>下一级」" % (
+                        chosen[-1], " / ".join(more[:8]), ">".join(chosen))
+                try:
+                    val = casc.first.input_value()
+                except Exception:
+                    val = ""
+                if not val:
+                    try:
+                        val = casc.first.evaluate("e => (e.closest('[data-testid*=cascader]') || e.parentElement).innerText")
+                    except Exception:
+                        val = ""
+                if _norm(chosen[-1]) and _norm(chosen[-1]) in _norm(val):
+                    return True, " > ".join(chosen)
+                last = "选了「%s」, 但原因框里显示「%s」" % (" > ".join(chosen), str(val)[:20])
+            except Exception as e:
+                last = "选原因出错: " + str(e)[:60]
+            page.wait_for_timeout(800)
+        return False, last
+    # 单选
+    radios = form.locator("[data-testid=beast-core-radio], [role=radio]")
+    if radios.count():
+        texts = [t.strip() for t in radios.all_inner_texts()]
+        hit = best_match(path[-1], texts)
+        if not hit:
+            return False, "单选里没有「%s」, 能选的有: %s" % (path[-1], " / ".join(texts[:10]))
+        r = radios.nth(texts.index(hit))
+        r.click(timeout=5000)
+        page.wait_for_timeout(400)
+        return (True, hit) if _is_on(r) else (False, "点了「%s」但没选中" % hit)
+    # 下拉
+    sel = form.locator("[data-testid=beast-core-select-htmlInput]")
+    if sel.count():
+        sel.first.click(timeout=5000)
+        page.wait_for_timeout(700)
+        opts = page.locator("[role=option], [data-testid*=select-option], [data-testid*=option-item]")
+        texts = [t.strip() for t in opts.all_inner_texts()] if opts.count() else []
+        hit = best_match(path[-1], texts)
+        if not hit:
+            page.keyboard.press("Escape")
+            return False, "下拉里没有「%s」, 能选的有: %s" % (path[-1], " / ".join(texts[:10]) or "空")
+        opts.nth(texts.index(hit)).click(timeout=5000)
+        page.wait_for_timeout(500)
+        val = sel.first.input_value() if sel.count() else ""
+        return (True, hit) if _norm(hit) in _norm(val) else (False, "选了「%s」但下拉框里显示「%s」" % (hit, val[:20]))
+    return False, "表单上找不到选原因的地方(级联/下拉/单选都没有)"
+
+
+def pick_check(page, form, want):
+    """勾选说明项(运费申诉要勾一条). 文字近似匹配, 勾完确认真勾上了"""
+    items = form.locator("[data-testid=beast-core-checkbox], [data-testid=beast-core-radio], [role=checkbox], [role=radio]")
+    if not items.count():
+        items = form.locator("label:has(input[type=checkbox]), label:has(input[type=radio])")
+    if not items.count():
+        return True, "表单上没有勾选项, 跳过"
+    texts = [t.strip() for t in items.all_inner_texts()]
+    hit = best_match(want, texts)
+    if not hit:
+        return False, "勾选项里没有「%s」, 有: %s" % (want[:20], " / ".join(x[:20] for x in texts[:8]))
+    it = items.nth(texts.index(hit))
+    if not _is_on(it):
+        it.click(timeout=5000)
+        page.wait_for_timeout(400)
+    return (True, hit[:24]) if _is_on(it) else (False, "点了「%s」但没勾上" % hit[:20])
+
+
+def fill_amount(page, form, price):
+    """填金额并回读; 先找数字框, 再找标签带「金额」的输入框"""
+    want = "%g" % price
+    box = form.locator("[data-testid=beast-core-inputNumber-htmlInput]")
+    if not box.count():
+        box = page.locator("[data-testid=beast-core-inputNumber-htmlInput]")
+    if not box.count():
+        box = form.locator("[data-testid=beast-core-form-item]").filter(has_text=re.compile("金额")).locator("input")
+    if not box.count():
+        return False, "找不到金额输入框"
+    b = box.first
+    for how in ("fill", "type"):
+        try:
+            b.click(timeout=5000)
+            if how == "fill":
+                b.fill(want)
+            else:
+                b.press("Control+A")
+                b.press("Backspace")
+                b.type(want, delay=60)
+            b.press("Tab")
+            page.wait_for_timeout(400)
+            got = (b.input_value() or "").replace(",", "").replace("¥", "").strip()
+            if got and abs(float(got) - float(price)) < 0.005:
+                return True, want
+        except Exception:
+            got = ""
+    return False, "填了 %s, 框里显示「%s」(可能超过上限被改了)" % (want, got)
+
+
+def upload_pics(page, form, pics):
+    """传凭证图; 传完看有没有报错. 找不到传图的地方算失败"""
+    inp = form.locator("[data-testid=beast-core-upload-input]")
+    if not inp.count():
+        inp = page.locator("[data-testid=beast-core-upload-input]")
+    if not inp.count():
+        inp = form.locator("input[type=file]")
+    if not inp.count():
+        return False, "表单上找不到传图的地方"
+    before = form.locator("img").count()
+    try:
+        inp.first.set_input_files(pics)
+    except Exception as e:
+        return False, "传图出错: " + str(e)[:60]
+    page.wait_for_timeout(2500)
+    err = form.get_by_text(re.compile("上传失败|格式不支持|格式错误|超过.{0,6}(限制|大小)|图片过大"))
+    if err.count():
+        return False, "页面提示: " + err.first.inner_text()[:30]
+    after = form.locator("img").count()
+    return True, "上传 %d 张凭证图%s" % (len(pics), "" if after > before else "(没看到缩略图, 提交前请留意)")
+
+
 def find_row(page, key, action=None):
     """找只属于 key(订单号/工单号)的那一行.
     宁可找不到(返回 None, 跳过), 也不能点到别人的行:
@@ -210,7 +548,13 @@ def complaint_appeal_one(page, item, cfg, dry):
     holder = {"pages": []}
     try:
         return _complaint_impl(page, item, cfg, dry, holder)
+    except HumanCheck:
+        holder["keep"] = True
+        raise
     finally:
+        if holder.get("keep"):
+            say("  详情/表单页留着没关, 等你处理验证")
+            holder["pages"] = []
         for pgx in holder.get("pages", []):
             try:
                 pgx.close()
@@ -348,8 +692,10 @@ def _complaint_impl(page, item, cfg, dry, holder):
         if fp is not None:
             say("  ok 表单出现(第 %d 秒)" % (_i + 1))
     if fp is None:
+        wait_human(detail, sn, "点我要申诉后")
         _shot_fail(detail, sn)
         raise RuntimeError("申诉表单没出现(自动点不动, 也没人手点)")
+    wait_human(fp, sn, "打开申诉表单时")
 
     # ---- 3) 填单 ----
     scope = fp.locator("[data-testid=beast-core-modal-inner]")
@@ -496,14 +842,17 @@ def _complaint_impl(page, item, cfg, dry, holder):
         break  # 只点一次, 防止按钮还没消失时重复提交
 
     nap(fp, 2500)
+    checked = wait_human(fp, sn, "提交后")
     try:
         still = (fp.get_by_text("提交申请").count()
                  or fp.locator("[data-testid=beast-core-modal-inner]").count())
     except Exception:
         still = 0
     if still:
-        say("  提交后表单仍在, 可能失败")
         _shot_fail(fp, sn)
+        if checked:
+            raise HumanCheck("验证做完了, 但表单还在, 没看到提交成功. 页面留着没关, 请看一眼: 没提交上就手动再点一次提交")
+        say("  提交后表单仍在, 可能失败")
         return "fail"
     say("  ok 已提交")
     return "ok"
@@ -610,11 +959,16 @@ def shot_payload(page, selector=None, name="screenshot.jpg"):
         if selector:
             loc = page.locator(selector)
             if loc.count():
-                buf = loc.first.screenshot()
+                try:
+                    buf = loc.first.screenshot(type="jpeg", quality=80, timeout=10000)
+                except Exception:
+                    say("  截图区域截不了, 改截整个窗口")
+                    buf = page.screenshot(type="jpeg", quality=80, full_page=False)
             else:
-                buf = page.screenshot(full_page=False)
+                say("  页面上没有截图区域 %s, 改截整个窗口" % selector)
+                buf = page.screenshot(type="jpeg", quality=80, full_page=False)
         else:
-            buf = page.screenshot(full_page=False)
+            buf = page.screenshot(type="jpeg", quality=80, full_page=False)
         return {"name": name, "mimeType": "image/jpeg", "buffer": buf}
     except Exception as e:
         say("  截图失败(跳过):", str(e)[:80])
@@ -843,11 +1197,22 @@ def resp_json(resp):
 APPEAL_TABS = ["维权申诉", "订单赔偿申诉", "极速退款申诉", "极速换货申诉"]
 
 
+def _pager_disabled(el):
+    try:
+        if el.is_disabled():
+            return True
+        return bool(el.evaluate("e => e.getAttribute('aria-disabled') === 'true' || /disabled/i.test(e.className)"))
+    except Exception:
+        return True
+
+
 def collect_appealable(page):
     """可申诉列表: 4 个子页签逐个点, 每个页签用 expect_response 精确绑定,
     这样每条订单都能确定它到底属于哪个队列"""
     pred_url = "auncel/mms/appeal/queryCanAppealInfoList"
     items, total = [], 0
+    APPEAL_TOTALS.clear()
+    APPEAL_SEEN.clear()
 
     def _is_list(r):
         try:
@@ -877,18 +1242,20 @@ def collect_appealable(page):
                 say("没有子页签: " + tab)
                 continue
             before = len(items)
+            fresh = True
             try:
                 with page.expect_response(_is_list, timeout=15000) as info:
                     loc.first.click(timeout=6000)
                 items, total = _merge_appeal_items(resp_json(info.value), items, total, tab)
             except PWTimeout:
                 # 有些页签切换不会发请求(缓存), 退化为等待后读当前页
+                fresh = False
                 nap(page, 1500)
             say("页签 %s: +%d 条" % (tab, len(items) - before))
             # 该页签内翻页
-            for _ in range(20):
+            for _ in range(50):
                 nxt = page.get_by_test_id("beast-core-pagination-next")
-                if not nxt.count() or nxt.first.is_disabled():
+                if not nxt.count() or _pager_disabled(nxt.first):
                     break
                 try:
                     with page.expect_response(_is_list, timeout=12000) as info:
@@ -899,6 +1266,10 @@ def collect_appealable(page):
         except Exception as e:
             say("页签 %s 处理失败: %s" % (tab, str(e)[:60]))
             continue
+        got = APPEAL_SEEN.get(tab, 0) + (0 if fresh else APPEAL_SEEN.get("", 0))
+        want = APPEAL_TOTALS.get(tab)
+        if want and got < want:
+            say("  ! 页签 %s: 页面说有 %d 条, 只读到 %d 条(翻页没翻全, 请用「检查申诉页面」看一下翻页按钮)" % (tab, want, got))
 
     # 切回「维权申诉」, 免得界面停在别的队列让人误会
     try:
@@ -914,6 +1285,10 @@ def collect_appealable(page):
     return items
 
 
+APPEAL_TOTALS = {}   # 每个页签接口说的总数, 用来核对有没有读全
+APPEAL_SEEN = {}     # 每个页签接口实际给了多少行(同一单两行也算两行)
+
+
 def _merge_appeal_items(data, items, total, tab=""):
     res = (data or {}).get("result") or {}
     rows = (res.get("queryCanAppealInfoDetails")
@@ -922,20 +1297,60 @@ def _merge_appeal_items(data, items, total, tab=""):
     t = res.get("total")
     if isinstance(t, int):
         total = max(total, t)
+        if tab:
+            APPEAL_TOTALS[tab] = max(APPEAL_TOTALS.get(tab, 0), t)
     if not rows and not items:
         say("列表返回: %s" % json.dumps(data, ensure_ascii=False)[:240])
-    seen = {str(x.get("orderSn")) for x in items}
+    APPEAL_SEEN[tab] = APPEAL_SEEN.get(tab, 0) + len(rows)
+    by_sn = {str(x.get("orderSn")): x for x in items}
     for r in rows:
         sn = str(r.get("orderSn") or "")
-        if sn and sn in seen:
+        old = by_sn.get(sn) if sn else None
+        if old is not None:
+            # 首屏先收下的单(不知道页签)后来在某个页签里又出现了: 补上页签.
+            # 以前这里直接跳过, 结果首屏那一页的单全被当成「其他队列」藏起来了
+            if tab and not old.get("_tab"):
+                old["_tab"] = tab
+            # 同一单既能申诉货款又能申诉运费时, 平台可能分两行给: 合成一行, 两种类型都记上
+            more = [t for t in appeal_types(r) if t not in appeal_types(old)]
+            if more:
+                old["_types"] = appeal_types(old) + more
             continue
         try:
             r["_tab"] = tab
         except Exception:
             pass
         items.append(r)
-        seen.add(sn)
+        if sn:
+            by_sn[sn] = r
     return items, total
+
+
+def appeal_types(raw):
+    """从这一单自己的数据里认它能申诉货款还是运费: 找值里写着「货款」「运费」的字段. 认不出返回空"""
+    found = set()
+
+    def walk(o, depth):
+        if depth > 3:
+            return
+        if isinstance(o, dict):
+            for k, v in o.items():
+                if str(k).startswith("_"):
+                    continue
+                walk(v, depth + 1)
+        elif isinstance(o, (list, tuple)):
+            for v in o[:30]:
+                walk(v, depth + 1)
+        elif isinstance(o, str):
+            if "货款" in o:
+                found.add("货款")
+            if "运费" in o:
+                found.add("运费")
+
+    walk(raw or {}, 0)
+    for t in (raw or {}).get("_types") or []:
+        found.add(t)
+    return [t for t in ("货款", "运费") if t in found]
 
 
 def goto_order_row(page, order_sn, prefer_tab=None):
@@ -1333,6 +1748,8 @@ def appeal_fill_submit(page, cfg, item, amount, dry, order_sn=None, spec=None, k
         say("  ! 当前页面上找不到订单号 %s, 为防止填错单已停止" % order_sn)
         return "fail"
 
+    wait_human(page, order_sn, "打开申诉表单时")
+
     # 等表单渲染(最多 10s)
     for _ in range(10):
         if (page.locator("[data-testid=beast-core-textArea-htmlInput]").count()
@@ -1347,99 +1764,96 @@ def appeal_fill_submit(page, cfg, item, amount, dry, order_sn=None, spec=None, k
     say("  表单范围: %s" % ("弹窗" if is_modal else "整页"))
 
     has_form = (page.locator("[data-testid=beast-core-textArea-htmlInput]").count()
-                or page.locator("[data-testid=beast-core-inputNumber-htmlInput]").count())
+                or page.locator("[data-testid=beast-core-inputNumber-htmlInput]").count()
+                or page.locator("[data-testid=beast-core-cascader-htmlInput]").count()
+                or page.locator("textarea").count())
     if not has_form:
         say("  ! 没检测到申诉表单, 请先在浏览器里手动点开「发起申诉/维权申诉」")
         return "fail"
 
-    # 原因: 货款=「非以上申诉原因」; 运费=级联里的「退货运费」+ 勾选一条说明
+    # 每一步都要确认做成了; 有一步没成就不提交(以前会带着空原因/空金额/没图提交上去)
     is_freight = str(kind or "").startswith("运费")
     reason = (a.get("reason_freight_cascader") or "退货运费") if is_freight else (a.get("reason_goods") or "非以上申诉原因")
-    try:
-        casc = page.locator("[data-testid=beast-core-cascader-htmlInput]")
-        wrapper = page.locator("[data-testid=beast-core-cascader-list-wrapper-0]")
-        if casc.count():
-            if not wrapper.count():
-                casc.first.click(timeout=6000)
-                nap(page, 900)
-            opt = wrapper.get_by_text(reason) if wrapper.count() else page.get_by_text(reason)
-            if not opt.count():
-                opt = page.get_by_text(reason)
-            if opt.count():
-                opt.first.click(timeout=6000)
-                nap(page, 800)
-                say("  ok 选原因: " + reason)
-                if is_freight:
-                    chk = a.get("reason_freight_check") or "消费者无理由退货，退货运费不应商家承担"
-                    try:
-                        c = page.get_by_text(chk)
-                        if c.count():
-                            c.first.click(timeout=6000)
-                            say("  ok 勾选: " + chk[:20])
-                        else:
-                            say("  ! 没找到勾选项「%s」" % chk[:20])
-                    except Exception as e:
-                        say("  勾选失败: " + str(e)[:50])
-            else:
-                opts = []
-                try:
-                    opts = [t.strip() for t in wrapper.first.inner_text().split(chr(10)) if t.strip()][:8]
-                except Exception:
-                    pass
-                say("  ! 没找到原因「%s」, 可选: %s (可改 设置.ini 的 reason_goods)" % (reason, opts))
-        else:
-            r = page.get_by_text(reason)
-            if r.count():
-                r.first.click(timeout=6000)
-                say("  ok 选原因: " + reason)
-            else:
-                say("  跳过原因选择(页面上没有级联选择和「%s」)" % reason)
-    except Exception as e:
-        say("  原因选择失败: " + str(e)[:70])
+    problems = []
+    form = scope if is_modal else page
+
+    # 原因: 货款=「非以上申诉原因」; 运费=「退货运费」+ 勾选一条说明
+    okr, why = pick_reason(page, form, reason)
+    say(("  ok 选原因: " if okr else "  ! 原因没选上: ") + why)
+    if not okr:
+        problems.append("申诉原因没选上(%s)" % why)
+    elif is_freight:
+        chk = a.get("reason_freight_check") or "消费者无理由退货，退货运费不应商家承担"
+        okc, whyc = pick_check(page, form, chk)
+        say(("  ok 勾选: " if okc else "  ! 勾选项没勾上: ") + whyc)
+        if not okc:
+            problems.append("说明勾选项没勾上(%s)" % whyc)
 
     # 金额
-    try:
-        amt = page.locator("[data-testid=beast-core-modal-body] [data-testid=beast-core-inputNumber-htmlInput]")
-        if not amt.count():
-            amt = page.locator("[data-testid=beast-core-inputNumber-htmlInput]")
-        if amt.count():
-            amt.first.click(timeout=5000)
-            amt.first.fill("" if price is None else ("%g" % price))
-            say("  ok 金额=%s" % ("(空)" if price is None else ("%g" % price)))
-        else:
-            say("  ! 没找到金额输入框")
-    except Exception as e:
-        say("  金额填写失败: " + str(e)[:60])
+    want_amt = str(a.get("amount", "auto")).strip().lower()
+    if price is None and not str(kind or "").startswith("其他") and want_amt == "auto":
+        problems.append("没拿到「%s」的可申诉金额上限(可在设置里把金额改成固定数)" % kind)
+        say("  ! 金额: 没拿到可申诉上限, 不填")
+    elif price is not None:
+        oka, whya = fill_amount(page, form, price)
+        say(("  ok 金额=" if oka else "  ! 金额没填上: ") + whya)
+        if not oka:
+            problems.append("金额没填上(%s)" % whya)
 
     # 话术
     try:
-        ta = page.locator("[data-testid=beast-core-textArea-htmlInput]")
+        ta = form.locator("[data-testid=beast-core-textArea-htmlInput]")
+        if not ta.count():
+            ta = page.locator("[data-testid=beast-core-textArea-htmlInput]")
+        if not ta.count():
+            ta = form.locator("textarea")
         if ta.count():
             text = build_message(a.get("msg_货款") if kind.startswith("货款") else a.get("msg_运费"),
                                  {"orderSn": order_sn, "goodsSpec": spec, "amount": price})
             ta.first.fill(text)
-            say("  ok 话术: " + text[:50])
+            if (ta.first.input_value() or "").strip():
+                say("  ok 话术: " + text[:50])
+            else:
+                problems.append("说明没填上")
         else:
+            problems.append("找不到申诉说明输入框")
             say("  ! 没找到说明输入框")
     except Exception as e:
+        problems.append("说明没填上")
         say("  话术填写失败: " + str(e)[:60])
 
-    # 图
-    try:
-        mode = str(a.get("pic_mode", "auto")).lower()
+    # 图(凭证)
+    mode = str(a.get("pic_mode", "auto")).lower()
+    if mode != "none":
         pics = []
-        if mode in ("folder", "local"):
-            pics = pic_payloads(local_pics(order_sn, a.get("pic_dir") or "pics", int(a.get("pic_max") or 3)))
-        if not pics and mode != "none":
-            shot = a.get("_shot") or shot_payload(page, a.get("shot_selector") or "#pdd-app-skeleton-main-content")
-            if shot:
-                pics = [shot]
-        if pics:
-            page.locator("[data-testid=beast-core-upload-input]").first.set_input_files(pics)
-            nap(page, 2000)
-            say("  ok 上传 %d 张凭证图" % len(pics))
-    except Exception as e:
-        say("  图片上传跳过: " + str(e)[:60])
+        try:
+            if mode in ("folder", "local"):
+                pics = pic_payloads(local_pics(order_sn, a.get("pic_dir") or "pics", int(a.get("pic_max") or 3)))
+            if not pics:
+                shot = a.get("_shot") or shot_payload(page, a.get("shot_selector") or "#pdd-app-skeleton-main-content")
+                if shot:
+                    pics = [shot]
+        except Exception as e:
+            say("  准备凭证图失败: " + str(e)[:60])
+        if not pics:
+            problems.append("没截到凭证图")
+        else:
+            oku, whyu = upload_pics(page, form, pics)
+            say(("  ok " if oku else "  ! 图没传上: ") + whyu)
+            if not oku:
+                problems.append("凭证图没传上(%s)" % whyu)
+
+    if problems:
+        _shot_fail(page, order_sn, "manual")
+        msg = "；".join(problems)
+        if dry:
+            say("  [演练] 需人工处理: " + msg)
+            try:
+                page.keyboard.press("Escape")
+            except Exception:
+                pass
+            return "manual"
+        raise NeedManual("需人工处理, 没有提交: " + msg + ". 页面留着没关, 截图在 _tmp")
 
     _shot_fail(page, order_sn, "dry" if dry else "before_submit")
     if dry:
@@ -1455,10 +1869,24 @@ def appeal_fill_submit(page, cfg, item, amount, dry, order_sn=None, spec=None, k
     except Exception as e:
         say("  提交按钮没找到: " + str(e)[:80])
         return "fail"
+    # 平台常在点提交后弹验证: 先等人做完, 再判断有没有提交成功
+    nap(page, 1500, 0.2)
+    checked = wait_human(page, order_sn, "提交后")
     okd, why = verify_submitted(page, page.locator("[data-testid=beast-core-modal-inner]") if is_modal else None)
+    if not okd and wait_human(page, order_sn, "提交后"):
+        checked = True
+        okd, why = verify_submitted(page, page.locator("[data-testid=beast-core-modal-inner]") if is_modal else None)
     if okd:
         say("  ok 已提交 (%s)" % why)
         return "ok"
+    if checked:
+        # 做完验证后没看到成功: 不自动再点提交(怕重复提交), 页面留着给你看
+        ok3, why3 = (_verify_page_form(page, order_sn) if not is_modal else _verify_submitted(page, order_sn))
+        if ok3:
+            say("  ok 已提交 (%s)" % (why3 or "弹窗已关闭"))
+            return "ok"
+        _shot_fail(page, order_sn, "after_verify")
+        raise HumanCheck("验证做完了, 但没看到提交成功. 页面留着没关, 请看一眼: 没提交上就手动再点一次提交")
     if not is_modal:
         okd3, why3 = _verify_page_form(page, order_sn)
         if okd3:
@@ -1496,7 +1924,9 @@ def appeal_one(page, cfg, item, amount, dry):
     if detail is None:
         raise RuntimeError("售后详情没打开新标签页, 无法继续")
     work = detail
+    keep = False
     try:
+        wait_human(work, order_sn, "打开售后详情时")
         # 2) 截图(凭证) + 点「维权申诉」并拦 checkAppeal
         shot_sel = a.get("shot_selector") or "#pdd-app-skeleton-main-content"
         shot = shot_payload(work, shot_sel) if (a.get("pic_mode", "auto").lower() != "none") else None
@@ -1515,6 +1945,7 @@ def appeal_one(page, cfg, item, amount, dry):
                 say("  ok 可申诉额度: %s" % (checks or "无"))
         except PWTimeout:
             say("  没拦到 checkAppeal(可能表单已开), 继续填单")
+        wait_human(work, order_sn, "点维权申诉后")
         if not clicked and not (work.locator("[data-testid=beast-core-cascader-htmlInput]").count()
                                 or work.locator("[data-testid=beast-core-textArea-htmlInput]").count()):
             _shot_fail(work, order_sn, "noappealbtn")
@@ -1531,11 +1962,13 @@ def appeal_one(page, cfg, item, amount, dry):
         a["_shot"] = shot
         res = appeal_fill_submit(work, cfg, item, amount, dry, order_sn, spec, kind)
         return res
+    except HumanCheck:
+        keep = True
+        raise
     finally:
-        try:
-            if not dry:
-                pass
-        finally:
+        if keep:
+            say("  售后详情页留着没关, 等你处理验证")
+        else:
             try:
                 work.close()
                 say("  已关闭售后详情页")
@@ -1549,6 +1982,7 @@ def run_appeal(cfg, amount, dry, limit):
         try:
             if not check_login(page):
                 return 1
+            set_verify_wait(cfg["appeal"].get("verify_wait"))
             items = collect_appealable(page)
             done = 0
             cap = limit or int(cfg["appeal"].get("max") or 0)
@@ -1561,6 +1995,14 @@ def run_appeal(cfg, amount, dry, limit):
                         done += 1
                     else:
                         say("  结果: %s (不计入成功)" % res)
+                except HumanCheck as e:
+                    say("  ! 待人工验证: " + str(e))
+                    say("这一轮先停下. 浏览器留着没关: 处理完验证、确认提交上了以后, 回到这里按回车再关闭")
+                    try:
+                        input()
+                    except EOFError:
+                        pass
+                    break
                 except PWTimeout as e:
                     say("  跳过(元素超时):", str(e)[:100])
                 except Exception as e:
@@ -1938,6 +2380,7 @@ def report_one(page, cfg, row, dry):
     except PWTimeout:
         nap(page, 1500)
     nap(page, 800)
+    checked = wait_human(page, row.get("orderSn"), "举报提交后")
 
     if page.get_by_text("举报次数超过上限").count():
         say("  举报次数已达上限")
@@ -1945,6 +2388,8 @@ def report_one(page, cfg, row, dry):
     if msg:
         say("  接口返回: " + msg)
     if page.get_by_test_id("beast-core-modal-inner").filter(has_text="举报该评价").count():
+        if checked:
+            raise HumanCheck("验证做完了, 但举报弹窗还在, 没看到提交成功. 页面留着, 请看一眼")
         say("  弹窗未关闭, 可能失败: " + (msg or "无提示"))
         return "fail"
     say("  已提交" + (" (" + msg + ")" if msg else ""))
@@ -1958,6 +2403,7 @@ def run_report(cfg, dry, limit):
             if not check_login(page):
                 return 1
             r = cfg["report"]
+            set_verify_wait(cfg["appeal"].get("verify_wait"))
             cap = limit or int(r.get("max") or 0)
             max_pages = int(r.get("pages") or 3)
             want = [x.strip() for x in str(r.get("scores") or "").split(",") if x.strip()]
@@ -1976,6 +2422,14 @@ def run_report(cfg, dry, limit):
                 try:
                     apply_review_filters(page, want, r.get("days"))
                     st = report_one(page, cfg, row, dry)
+                except HumanCheck as e:
+                    say("  ! 待人工验证: " + str(e))
+                    say("这一轮先停下. 浏览器留着没关: 处理完验证以后, 回到这里按回车再关闭")
+                    try:
+                        input()
+                    except EOFError:
+                        pass
+                    return 0
                 except Exception as e:
                     say("  跳过(异常):", str(e)[:120])
                     st = "fail"
@@ -2028,9 +2482,24 @@ def run_doctor(cfg):
     return 0
 
 
+def run_pagecheck(cfg):
+    """命令行版「检查申诉页面」: 控制台没开时用. 只读, 不提交"""
+    import page_check
+    with sync_playwright() as pw:
+        ctx, page = open_page(pw, cfg, headed=True)
+        if not check_login(page):
+            say("还没登录: 先运行「1-登录商家后台」扫码, 再来检查")
+            ctx.close()
+            return 1
+        res = page_check.run(page, cfg, os.path.join(ROOT, "导出"), open_forms=True)
+        say("结果文件: 导出\\" + res["name"])
+        ctx.close()
+    return 0
+
+
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("cmd", choices=["login", "appeal", "report", "doctor"])
+    ap.add_argument("cmd", choices=["login", "appeal", "report", "doctor", "pagecheck"])
     ap.add_argument("--config", default=os.path.join(ROOT, "设置.ini"))
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--amount", type=float, default=None)
@@ -2046,6 +2515,8 @@ def main():
         rc = run_login(cfg)
     elif a.cmd == "doctor":
         rc = run_doctor(cfg)
+    elif a.cmd == "pagecheck":
+        rc = run_pagecheck(cfg)
     elif a.cmd == "appeal":
         rc = run_appeal(cfg, a.amount, dry, a.max)
     else:

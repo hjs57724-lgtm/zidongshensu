@@ -458,15 +458,24 @@ def j_appeals(pw):
             "orderSn": str(it.get("orderSn") or it.get("OrderSn") or ""),
             "goodsSpec": str(it.get("goodsSpec") or it.get("GoodsSpec") or "")[:60],
             "tab": str(it.get("_tab") or ""),
+            "types": core.appeal_types(it),
             "raw": it,
         })
-    ok_rows = [r for r in rows if r["tab"] == "维权申诉"]
+    # 不知道页签的(只在首屏出现过)也留着: 申诉时会在 4 个页签里再找一遍, 不是维权申诉会跳过
+    ok_rows = [r for r in rows if r["tab"] in ("维权申诉", "")]
     hidden = len(rows) - len(ok_rows)
     STATE["lists"]["appeals"] = ok_rows
     ht = hist_table(cfg)
-    push_log("可申诉列表: 维权申诉 %d 条 (另有 %d 条在极速退款/赔偿/换货队列, 不显示)" % (len(ok_rows), hidden))
-    return {"ok": True, "total": len(ok_rows), "hidden": hidden,
-            "rows": [dict({k: r[k] for k in ("orderSn", "goodsSpec", "tab")},
+    cnt = {"货款": 0, "运费": 0, "未知": 0}
+    for r in ok_rows:
+        for t in (r["types"] or ["未知"]):
+            cnt[t] += 1
+    want = core.APPEAL_TOTALS.get("维权申诉")
+    push_log("可申诉列表: 维权申诉 %d 条 (货款 %d, 运费 %d, 没认出类型 %d; 另有 %d 条在极速退款/赔偿/换货队列, 不显示)%s" % (
+        len(ok_rows), cnt["货款"], cnt["运费"], cnt["未知"], hidden,
+        ("; 页面说维权申诉共 %d 条" % want) if want else ""))
+    return {"ok": True, "total": len(ok_rows), "hidden": hidden, "counts": cnt, "page_total": want or 0,
+            "rows": [dict({k: r[k] for k in ("orderSn", "goodsSpec", "tab", "types")},
                           hist={kd: ht.get("appeal_" + kd, {}).get(r["orderSn"], {})
                                 for kd in ("货款申诉", "运费申诉")}) for r in ok_rows]}
 
@@ -505,6 +514,8 @@ def j_appeals_run(pw, payload):
     ok = fail = 0
     results = []
     stopped = False
+    human = ""
+    _verify_wait(cfg)
     stop_reset()
     for row in STATE["lists"]["appeals"]:
         if want and row["orderSn"] not in want:
@@ -514,13 +525,21 @@ def j_appeals_run(pw, payload):
         if stop_wanted():
             stopped = True
             break
+        if row.get("types") and kind[:2] not in row["types"]:
+            push_log("  %s 是%s申诉, 不是%s, 跳过" % (row["orderSn"], "+".join(row["types"]), kind))
+            results.append({"sn": row["orderSn"], "result": "skip"})
+            continue
         if not dry and hist_done("appeal_" + kind, row["orderSn"], cfg):
             push_log("  %s 之前已提交过%s, 不再重复提交" % (row["orderSn"], kind))
             results.append({"sn": row["orderSn"], "result": "done_before"})
             continue
         r = "error"
         try:
-            r = core.appeal_one(page, cfg, row["raw"], None if amt == "auto" else _num(amt), dry)
+            try:
+                r = core.appeal_one(page, cfg, row["raw"], None if amt == "auto" else _num(amt), dry)
+            except core.HumanCheck as e:
+                human = _human_pending("appeal_" + kind, row["orderSn"], e, results)
+                break
             if r in ("ok", "dry"):
                 ok += 1
             elif r == "fail":
@@ -529,6 +548,9 @@ def j_appeals_run(pw, payload):
             elif r == "probe":
                 fail += 1
                 push_log("  该单不在维权申诉队列, 已跳过(明细见上)")
+            elif r == "manual":
+                fail += 1
+                push_log("  这一单需人工处理(原因见上), 演练没算通过")
         except Exception as e:
             fail += 1
             r = "error"
@@ -541,12 +563,12 @@ def j_appeals_run(pw, payload):
                     len(STATE["ctx"].pages)))
             except Exception:
                 pass
-        results.append({"sn": row["orderSn"], "result": r if r in ("ok", "dry", "fail", "probe") else "error"})
+        results.append({"sn": row["orderSn"], "result": r if r in ("ok", "dry", "fail", "probe", "manual") else "error"})
         hist_mark("appeal_" + kind, row["orderSn"], r, dry, cfg)
         _lo, _hi = core.parse_delay(payload.get("delay") or cfg["申诉"].get("delay", "2,4"))
         time.sleep(core.random.uniform(_lo, _hi))
-    push_log("申诉结束: 成功 %d, 失败 %d%s" % (ok, fail, " (中途停止)" if stopped else ""))
-    return {"ok": True, "done": ok, "fail": fail, "results": results, "stopped": stopped}
+    push_log("申诉结束: 成功 %d, 失败 %d%s" % (ok, fail, _human_tail(human, stopped)))
+    return {"ok": True, "done": ok, "fail": fail, "results": results, "stopped": stopped, "human": human}
 
 
 def _cap(payload, cfg_val, default=0):
@@ -715,6 +737,8 @@ def eval_action(page, row, o, dry):
     links = core._action_links(target, o["action"])
     core.nap(page, 400, 0.8)
     links.first.click()
+    core.nap(page, 800, 0.3)
+    core.wait_human(page, order_sn, "打开弹窗时")
 
     modal = page.locator("[data-testid=beast-core-modal-inner]").filter(has_text=o["dialog"])
     try:
@@ -773,17 +797,22 @@ def eval_action(page, row, o, dry):
         else:
             modal.get_by_role("button", name=re.compile("提交|确定")).last.click(timeout=8000)
         core.nap(page, 2000)
+        checked = core.wait_human(page, order_sn, "提交后")
         if page.get_by_text("举报次数超过上限").count():
             push_log("  举报次数已达上限")
             _close_modal(page, modal)
             return "limit"
         left = modal.count() and modal.first.is_visible()
+        if left and checked:
+            raise core.HumanCheck("验证做完了, 但弹窗还在, 没看到提交成功. 页面留着没关, 请看一眼")
         if left:
             push_log("  提交后弹窗仍在, 记失败")
             _close_modal(page, modal)
             return "fail"
         push_log("  ok 已提交")
         return "ok"
+    except core.HumanCheck:
+        raise          # 验证没做完: 弹窗和页面都留着
     except Exception as e:
         push_log("  操作异常: " + str(e)[:80])
         _close_modal(page, modal)
@@ -845,6 +874,8 @@ def j_eval_run(pw, payload):
     ok = fail = skip = 0
     results = []
     stopped = False
+    human = ""
+    _verify_wait(cfg)
     stop_reset()
     for row in STATE["lists"]["reviews"]:
         sn = str(row.get("orderSn") or "")
@@ -862,6 +893,10 @@ def j_eval_run(pw, payload):
             continue
         try:
             r = eval_action(page, row, o, dry)
+        except core.HumanCheck as e:
+            human = _human_pending("eval_" + mode, sn, e, results)
+            break
+        try:
             results.append({"sn": sn, "result": r if r in ("ok", "dry", "limit") else "skip"})
             hist_mark("eval_" + mode, sn, r, dry, cfg)
             if r == "limit":
@@ -878,8 +913,8 @@ def j_eval_run(pw, payload):
             push_log("  失败 %s: %s" % (sn, str(e)[:120]))
         lo, hi = core.parse_delay(delay)
         time.sleep(core.random.uniform(lo, hi))
-    push_log("%s 结束: 成功 %d, 失败 %d, 跳过 %d%s" % (names.get(mode, mode), ok, fail, skip, " (中途停止)" if stopped else ""))
-    return {"ok": True, "done": ok, "fail": fail, "skip": skip, "results": results, "stopped": stopped}
+    push_log("%s 结束: 成功 %d, 失败 %d, 跳过 %d%s" % (names.get(mode, mode), ok, fail, skip, _human_tail(human, stopped)))
+    return {"ok": True, "done": ok, "fail": fail, "skip": skip, "results": results, "stopped": stopped, "human": human}
 
 
 def refresh_shop(quiet=False):
@@ -1403,6 +1438,67 @@ def j_complaints(pw, payload):
     return {"ok": True, "total": len(out), "rows": out}
 
 
+# ================= 平台弹验证时: 提醒你, 等你手动做完 =================
+# 程序只等, 不碰验证. 等的时候和超时以后, 页面都不关.
+def _tail4(sn):
+    sn = re.sub(r"\D", "", str(sn or ""))
+    return ("尾号 " + sn[-4:]) if sn else ""
+
+
+def _verify_wait(cfg):
+    return core.set_verify_wait(cfg.get("申诉", {}).get("verify_wait", "600"))
+
+
+def _human_alert(event, info):
+    """pdd_ops.wait_human 回调: start / done / timeout"""
+    who = _tail4(info.get("key"))
+    if event == "start":
+        STATE["human"] = {"where": info.get("where", ""), "hit": str(info.get("hit", ""))[:30], "who": who,
+                          "until": time.time() + int(info.get("wait") or 600), "pending": False}
+        push_log("！需要你手动验证：拼多多弹了验证（%s），请到浏览器里做完，做完会自动接着处理" % info.get("hit", ""))
+        notify("【自动申诉】拼多多弹了验证（%s，%s），需要你在电脑上的浏览器里手动做完。%d 分钟内做完，会自动接着处理这一单。"
+               % (info.get("where", ""), who or "这一单", max(1, int(info.get("wait") or 600) // 60)))
+    elif event == "done":
+        STATE["human"] = None
+    elif event == "timeout":
+        STATE["human"] = None
+
+
+def _human_pending(kind, sn, err, results):
+    """一单卡住(验证没做完 / 表单有一步没做成): 不算提交、不算失败, 页面留着, 这一轮停下"""
+    msg = str(err)[:200]
+    code = getattr(err, "code", "verify")
+    name = "需人工处理" if code == "manual" else "待人工验证"
+    push_log("  %s %s: %s" % (sn, name, msg))
+    push_log("  这一轮先停下, 页面留着没关. 处理完以后可以重新跑一次")
+    results.append({"sn": sn, "result": code, "msg": msg})
+    STATE["human"] = {"where": "", "hit": "", "who": _tail4(sn), "until": 0, "pending": True, "msg": msg,
+                      "title": "有一单" + name}
+    if code == "manual":
+        notify("【自动申诉】%s 需人工处理，没有提交：%s。页面在电脑上留着。" % (_tail4(sn) or "有一单", msg[:80]))
+    else:
+        notify("【自动申诉】%s 卡在拼多多验证上，标成了「待人工验证」，没算提交。页面在电脑上留着，请去看一眼：没提交上就手动再点一次提交。"
+               % (_tail4(sn) or "有一单"))
+    return name
+
+
+def _human_tail(human, stopped):
+    if human:
+        return " (有一单%s, 这一轮先停下)" % human
+    return " (中途停止)" if stopped else ""
+
+
+def j_human_state():
+    h = STATE.get("human")
+    if not h:
+        return {"on": False}
+    out = dict(h)
+    out["on"] = True
+    out["left"] = max(0, int(h.get("until", 0) - time.time())) if not h.get("pending") else 0
+    out.pop("until", None)
+    return out
+
+
 def j_complaints_run(pw, payload):
     cfg = read_ini()
     page, _ok = _page_ready(pw, cfg)
@@ -1454,6 +1550,8 @@ def j_complaints_run(pw, payload):
     ok = fail = skip = 0
     results = []
     stopped = False
+    human = ""
+    _verify_wait(cfg)
     stop_reset()
     for idx, sn in enumerate(order, 1):
         if stop_wanted():
@@ -1471,6 +1569,9 @@ def j_complaints_run(pw, payload):
         _back_to_list()
         try:
             r = core.complaint_appeal_one(page, row, cfg, dry)
+        except core.HumanCheck as e:
+            human = _human_pending("complaint", sn, e, results)
+            break      # 不回列表页: 验证可能就开在这一页上
         except Exception as e:
             r, msg = "error", str(e)[:120]
         else:
@@ -1488,8 +1589,8 @@ def j_complaints_run(pw, payload):
         _lo, _hi = core.parse_delay(payload.get("delay") or sec.get("delay", "2,4"))
         time.sleep(core.random.uniform(_lo, _hi))
 
-    push_log("负向体验申诉结束: 成功 %d, 失败 %d, 跳过 %d (目标 %d 条)%s" % (ok, fail, skip, len(order), " (中途停止)" if stopped else ""))
-    return {"ok": True, "done": ok, "fail": fail, "skip": skip, "results": results, "stopped": stopped}
+    push_log("负向体验申诉结束: 成功 %d, 失败 %d, 跳过 %d (目标 %d 条)%s" % (ok, fail, skip, len(order), _human_tail(human, stopped)))
+    return {"ok": True, "done": ok, "fail": fail, "skip": skip, "results": results, "stopped": stopped, "human": human}
 
 
 def j_open(pw, payload):
@@ -1717,6 +1818,23 @@ def j_export(payload=None):
     write_xlsx(os.path.join(EXPORT_DIR, name), [("明细", detail), ("统计", stat_rows), ("按天", by_day)])
     push_log("已导出: 导出\\" + name + " (%d 条)" % (len(rows)))
     return {"ok": True, "name": name, "folder": "导出", "count": len(rows)}
+
+
+def j_pagecheck(pw, payload):
+    """检查申诉页面有没有改版: 只读, 不提交, 结果写到 导出\\申诉页结构_*.txt"""
+    import page_check
+    cfg = read_ini()
+    page, _ok = _page_ready(pw, cfg)
+    if not _ok:
+        return {"ok": False, "msg": "还没登录: 先点「登录商家后台」扫码, 再来检查"}
+    rcfg = {"report": {"days": cfg.get("举报", {}).get("days", "90"),
+                       "scores": cfg.get("举报", {}).get("scores", "1,2")}}
+    push_log("开始检查申诉页面(只打开看, 不提交)")
+    res = page_check.run(page, rcfg, EXPORT_DIR, open_forms=payload.get("open_forms", True) is not False,
+                         log=push_log)
+    res.pop("path", None)
+    res["folder"] = "导出"
+    return res
 
 
 def reveal_exports():
@@ -2075,6 +2193,8 @@ class H(BaseHTTPRequestHandler):
     def do_GET(self):
         if not self._trusted():
             return self._send(403, {"ok": False, "msg": "forbidden"})
+        if self.path.startswith("/api/human"):
+            return self._send(200, j_human_state())
         if self.path.startswith("/api/log"):
             q = self.path.split("after=")
             after = int(q[1].split("&")[0]) if len(q) > 1 and q[1].split("&")[0].isdigit() else 0
@@ -2229,6 +2349,12 @@ class H(BaseHTTPRequestHandler):
             return self._send(200, reply(lambda pw: j_finish(pw, payload)))
         if p == "/api/open":
             return self._send(200, reply(lambda pw: j_open(pw, payload)))
+        if p == "/api/human/clear":
+            if (STATE.get("human") or {}).get("pending"):
+                STATE["human"] = None
+            return self._send(200, {"ok": True})
+        if p == "/api/pagecheck":
+            return self._send(200, reply(lambda pw: j_pagecheck(pw, payload)))
         if p == "/api/hist":
             return self._send(200, j_hist(payload))
         if p == "/api/hist/check":
@@ -2310,6 +2436,9 @@ def free_port(start=8765):
         except OSError:
             s.close()
     return start
+
+
+core.HUMAN_ALERT = _human_alert
 
 
 def main():

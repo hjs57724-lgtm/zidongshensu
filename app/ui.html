@@ -229,6 +229,7 @@ details.adv summary{cursor:pointer;color:var(--dim);font-size:12.5px}
   <main>
     <div class="bar warn" id="loginBar"><svg class="i" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 8v5M12 16h.01"/></svg><div class="msg" id="loginMsg">还没登录商家后台。点右上角「登录商家后台」，在弹出的浏览器里扫码，登录后才能刷新列表。</div></div>
     <div class="bar run" id="schedBar"><div class="spin"></div><div class="msg" id="schedMsg"></div></div>
+    <div class="bar warn" id="humanBar"><svg class="i" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 8v5M12 16h.01"/></svg><div class="msg"><b id="humanTitle">需要你手动验证</b><span id="humanMsg"></span></div><button class="btn sm" id="btnHumanOk" style="display:none">知道了</button></div>
     <div class="bar run" id="runBar"><div class="spin"></div><div class="msg"><b id="runTitle">正在执行</b><span id="runLast"></span></div><button class="btn sm" id="btnStop">做完这条就停</button></div>
     <div class="scroll" id="scroll"><div class="page" id="view"></div></div>
   </main>
@@ -440,7 +441,7 @@ function resultBox(key){
   if(r) add(n, h('div', null, h('div', {cls:'t', text:r.title}), r.detail ? h('div', {cls:'d', text:r.detail}) : null));
   return n;
 }
-var RES = {done_before:['之前已提交过，跳过','warn'], ok:['已提交','ok'], dry:['演练通过','blue'], skip:['跳过','warn'], fail:['失败','no'], error:['出错','no'], probe:['不在队列','warn'], limit:['次数到上限','warn']};
+var RES = {done_before:['之前已提交过，跳过','warn'], ok:['已提交','ok'], dry:['演练通过','blue'], skip:['跳过','warn'], fail:['失败','no'], error:['出错','no'], probe:['不在队列','warn'], limit:['次数到上限','warn'], verify:['待人工验证','warn'], manual:['需人工处理','warn']};
 function pillFor(code){ var x = RES[code] || [String(code), '']; return h('span', {cls:'pill ' + x[1], text:x[0]}); }
 /* 结果和演练标记按「哪类操作」分开记: 售后申诉分货款/运费, 评价三页各一份 */
 function dkey(key, page){ return key === 'appeal' ? 'appeal_' + S.appealKind : key === 'eval' ? 'eval_' + EV[page].mode : key; }
@@ -514,14 +515,18 @@ function refreshDock(){
 function pageAppeal(v){
   var c = S.cfg, kind = S.appealKind;
   var seg = h('div', {cls:'seg'}, ['货款申诉','运费申诉'].map(function(x){
-    return h('button', {cls:x === kind ? 'on' : '', text:x, onclick:function(){ if(x === S.appealKind) return; S.appealKind = x; post('/api/save', {kind:x}); render(); }});
+    return h('button', {cls:x === kind ? 'on' : '', text:x, onclick:function(){ if(x === S.appealKind) return; S.appealKind = x; S.sel.appeal = {}; post('/api/save', {kind:x}); render(); }});
   }));
   v.appendChild(head('售后申诉', '仅退款、退货运费判给了买家时，在「维权申诉」队列里逐单发起申诉。',
     [seg, h('button', {cls:'btn pri need-idle', onclick:loadAppeals}, icon('refresh'), '刷新列表')]));
-  var rows = S.appeals;
+  // 按这一单自己的数据分货款 / 运费; 认不出类型的两边都列出来, 由你看着选
+  var want = kind.slice(0, 2), all = S.appeals, cnt = S.appealCounts || {};
+  var rows = all ? all.filter(function(r){ return !(r.types && r.types.length) || r.types.indexOf(want) >= 0; }) : null;
   v.appendChild(h('div', {cls:'stats'},
-    stat(rows ? rows.length : '—', '维权申诉里可申诉'),
-    stat(rows ? S.hidden : '—', '其他队列（不处理）'),
+    stat(all ? (cnt['货款'] || 0) : '—', '货款申诉'),
+    stat(all ? (cnt['运费'] || 0) : '—', '运费申诉'),
+    stat(all ? (cnt['未知'] || 0) : '—', '没认出类型'),
+    stat(all ? S.hidden : '—', '其他队列（不处理）'),
     selStat('appeal'),
     stat(c.max && c.max !== '0' ? c.max : '不限', '每轮最多处理')));
   v.appendChild(resultBox('appeal'));
@@ -541,10 +546,10 @@ function pageAppeal(v){
     pop.classList.toggle('show');
   }}, icon('more'), '单条处理'), pop);
   v.appendChild(listCard({
-    key:'appeal', title:'可申诉订单', tip:'只列「维权申诉」队列', rows:rows,
+    key:'appeal', title:'可申诉订单（' + kind + '）', tip:'只列「维权申诉」队列' + (S.pageTotal && all && S.pageTotal > all.length ? '；页面说共 ' + S.pageTotal + ' 单，只读到 ' + all.length + ' 单，看运行日志' : ''), rows:rows,
     idOf:function(r){ return r.orderSn; },
-    headCells:[h('div', {cls:'c-sn', text:'订单号'}), h('div', {cls:'c-txt', text:'商品规格'}), h('div', {cls:'c-st', text:'状态'})],
-    cells:function(r){ return [h('div', {cls:'c-sn', title:r.orderSn, text:r.orderSn}), h('div', {cls:'c-txt', title:r.goodsSpec, text:r.goodsSpec || '—'})]; },
+    headCells:[h('div', {cls:'c-sn', text:'订单号'}), h('div', {cls:'c-kind', text:'类型'}), h('div', {cls:'c-txt', text:'商品规格'}), h('div', {cls:'c-st', text:'状态'})],
+    cells:function(r){ return [h('div', {cls:'c-sn', title:r.orderSn, text:r.orderSn}), h('div', {cls:'c-kind', text:(r.types && r.types.length) ? r.types.join('+') : '未认出'}), h('div', {cls:'c-txt', title:r.goodsSpec, text:r.goodsSpec || '—'})]; },
     resKey:dkey('appeal'),
     status:function(r){ return histPill((r.hist || {})[S.appealKind], '待申诉'); },
     notLoaded:'点右上角「刷新列表」，会打开商家后台读取可申诉订单。',
@@ -558,8 +563,9 @@ function loadAppeals(){
   post('/api/appeals/list').then(function(d){
     busy(false);
     if(!d.ok){ info('没读到列表', [d.msg || '未知错误']); return; }
-    S.appeals = d.rows || []; S.hidden = d.hidden || 0; S.sel.appeal = {}; resetKeys('appeal'); loadHist(S.appeals, 'appeal_', function(r){ return r.orderSn; }, true);
-    toast('读到 ' + S.appeals.length + ' 单' + (S.hidden ? '，另有 ' + S.hidden + ' 单在其他队列' : ''));
+    S.appeals = d.rows || []; S.hidden = d.hidden || 0; S.appealCounts = d.counts || {}; S.pageTotal = d.page_total || 0; S.sel.appeal = {}; resetKeys('appeal'); loadHist(S.appeals, 'appeal_', function(r){ return r.orderSn; }, true);
+    var ct = S.appealCounts;
+    toast('读到 ' + S.appeals.length + ' 单：货款 ' + (ct['货款'] || 0) + '，运费 ' + (ct['运费'] || 0) + (ct['未知'] ? '，没认出 ' + ct['未知'] : '') + (S.hidden ? '；另有 ' + S.hidden + ' 单在其他队列' : ''));
     renderNav(); render();
   });
 }
@@ -845,9 +851,13 @@ function afterRun(page, key, d, dry, ids, what){
   results.forEach(function(r){ var id = r.sn || r.orderSn; if(id){ bag(S.res, dk)[id] = r.result; if(dry && r.result === 'dry') bag(S.dried, dk)[id] = 1; } });
   var parts = ['成功 ' + (d.done || 0), '失败 ' + (d.fail || 0)]; if(d.skip != null) parts.push('跳过 ' + d.skip);
   var dup = results.filter(function(r){ return r.result === 'done_before'; }).length; if(dup) parts.push('之前已提交过 ' + dup);
-  S.last[page] = {title:what + (dry ? '演练完成：' : '提交完成：') + parts.join('，') + (d.stopped ? '（按你的要求中途停下了）' : ''),
-    detail:dry ? '演练只填写、不提交。每一步在「运行日志」里，截图在安装目录的 _tmp 文件夹。' : '每一条的结果在下面列表的状态栏，细节看「运行日志」。',
-    bad:!!d.fail};
+  if(d.human) parts.push(d.human + ' 1');
+  var man = results.filter(function(r){ return r.result === 'manual'; });
+  S.last[page] = {title:what + (dry ? '演练完成：' : '提交完成：') + parts.join('，') + (d.human ? '（有一单' + d.human + '，这一轮先停下了）' : (d.stopped ? '（按你的要求中途停下了）' : '')),
+    detail:d.human ? '那一单没有提交，页面在浏览器里留着没关。' + ((results.filter(function(r){ return r.result === 'manual' || r.result === 'verify'; })[0] || {}).msg || '') :
+      man.length ? '有 ' + man.length + ' 单需人工处理：' + (man[0].msg || '原因看「运行日志」') :
+      (dry ? '演练只填写、不提交。每一步在「运行日志」里，截图在安装目录的 _tmp 文件夹。' : '每一条的结果在下面列表的状态栏，细节看「运行日志」。'),
+    bad:!!d.fail || !!d.human};
   render();
 }
 
@@ -890,6 +900,37 @@ function pullLog(){
 }
 setInterval(pullLog, 1000);
 
+/* 拼多多弹验证时: 顶上一条橙色提示 + 响两声; 程序只等你做完, 不碰验证 */
+var HUMAN_ON = false;
+function beep(){
+  try{ var A = window.AudioContext || window.webkitAudioContext; if(!A) return; var ac = new A();
+    [0, 0.35].forEach(function(t){ var o = ac.createOscillator(), g = ac.createGain(); o.frequency.value = 880; g.gain.value = 0.15;
+      o.connect(g); g.connect(ac.destination); o.start(ac.currentTime + t); o.stop(ac.currentTime + t + 0.2); });
+  }catch(e){}
+}
+function pullHuman(){
+  fetch('/api/human').then(function(r){ return r.json(); }).then(function(d){
+    var bar = $('humanBar'); if(!bar) return;
+    if(!d.on){ bar.classList.remove('show'); HUMAN_ON = false; return; }
+    if(d.pending){
+      $('humanTitle').textContent = d.title || '有一单待人工验证';
+      $('humanMsg').textContent = (d.who ? d.who + '：' : '') + (d.title === '有一单需人工处理' ? (d.msg || '') :
+        '卡在拼多多验证上，没算提交。页面在浏览器里留着，去看一眼，没提交上就手动再点一次提交。');
+      $('btnHumanOk').style.display = '';
+    } else {
+      $('humanTitle').textContent = '需要你手动验证';
+      var m = Math.floor(d.left / 60), sec = d.left % 60;
+      $('humanMsg').textContent = '拼多多弹了验证（' + (d.hit || d.where) + '），请到浏览器里做完，做完会自动接着处理' + (d.who ? d.who : '这一单') + '。还会等 ' + m + ' 分 ' + sec + ' 秒，页面不会关。';
+      $('btnHumanOk').style.display = 'none';
+      if(!HUMAN_ON) beep();
+    }
+    HUMAN_ON = true;
+    bar.classList.add('show');
+  }).catch(function(){});
+}
+setInterval(pullHuman, 2000);
+$('btnHumanOk').onclick = function(){ post('/api/human/clear', {}).then(pullHuman); };
+
 /* ---------- 设置 ---------- */
 function pageSettings(v){
   var st = S.state || {}, c = S.cfg;
@@ -907,9 +948,28 @@ function pageSettings(v){
         '例如 2,4 = 每条之间随机等 2~4 秒，最少 1 秒。各页「改设置」里的间隔也是这一项'),
       h('div', {cls:'f'}, h('label', {text:'接口记录器'}), h('div', {cls:'tg'}, sw, h('div', {cls:'help', style:'margin-top:0',
         text:'打开后，刷新列表时会把拼多多接口的请求记进运行日志，用来排查页面改版。平时不用开。'})))))));
+  var pcOpen = h('input', {type:'checkbox', id:'pcOpen', checked:true});
+  v.appendChild(h('div', {cls:'card'}, h('div', {cls:'hd'}, h('h3', {text:'检查申诉页面有没有改版'})), h('div', {cls:'bd'},
+    h('p', {style:'margin:0 0 10px;color:#4a505c', text:'拼多多后台改了页面，自动申诉和举报可能就点不到了。点下面的按钮，会挨个打开售后申诉、负向体验申诉、评价管理这几页，看每一步要找的按钮和输入框还在不在，结果写成一个文本文件。'}),
+    h('p', {style:'margin:0 0 12px;color:#4a505c', text:'只读：不填内容，不点任何提交或确定。文件里订单号、手机号等数字都换成了 9，不记买家名字和评价内容。'}),
+    h('label', {style:'display:flex;gap:8px;align-items:center;margin-bottom:12px'}, pcOpen, '也打开申诉表单和举报弹窗看看（看完就关，不提交）'),
+    h('button', {cls:'btn pri', id:'btnPageCheck', onclick:function(){ pageCheck(pcOpen.checked); }}, '检查申诉页面'))));
   v.appendChild(h('div', {cls:'card'}, h('div', {cls:'hd'}, h('h3', {text:'关于'})), h('div', {cls:'bd'},
     h('div', {cls:'sum'}, h('span', null, h('b', {text:'程序构建时间'}), st.version || '—'),
       h('span', null, h('b', {text:'提示'}), '构建时间不是最新的，关掉窗口重新打开')))));
+}
+
+function pageCheck(openForms){
+  if(S.busy){ toast('有任务在跑，等它做完再检查'); return; }
+  busy(true, '正在检查申诉页面（只读）');
+  post('/api/pagecheck', {open_forms:!!openForms}).then(function(d){
+    busy(false);
+    if(!d.ok){ info('没检查成', [d.msg || '未知错误']); return; }
+    ask({title:d.missing ? '检查完了：有 ' + d.missing + ' 项没找到' : '检查完了：要用的都找到了',
+      body:[h('p', null, '结果在安装目录的 ', h('b', {text:d.folder}), ' 文件夹里：'), h('div', {cls:'box', text:d.name}),
+        h('p', {style:'font-size:12.5px;color:#8a919f', text:d.missing ? '把这个文件发回来，就能看出哪一步要改。' : '页面看起来没变。如果申诉还是失败，也可以把这个文件发回来。'})],
+      cancelValue:false, buttons:[{text:'关闭', value:false}, {text:'打开文件夹', cls:'pri', value:true}]}).then(function(ok){ if(ok) post('/api/hist/reveal', {}); });
+  }).catch(function(){ busy(false); info('没检查成', ['控制台没有回应，看一下运行日志。']); });
 }
 
 /* ---------- 未接入 ---------- */
