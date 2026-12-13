@@ -92,6 +92,18 @@ def call(fn, timeout=900):
     return {"r": box.get("r")}
 
 
+# ---------------- 停止开关: 界面点「做完这条就停」时置位, 批量循环每条开始前检查
+def stop_reset():
+    STATE["stop"] = False
+
+
+def stop_wanted():
+    if STATE.get("stop"):
+        push_log("收到停止请求, 当前这条做完后停下")
+        return True
+    return False
+
+
 # ---------------- 配置读写(保留注释, 只改值)
 def read_ini():
     cp = core.new_config_parser()
@@ -359,11 +371,18 @@ def j_appeals_run(pw, payload):
     }
     want = set(payload.get("orders") or [])
     ok = fail = 0
+    results = []
+    stopped = False
+    stop_reset()
     for row in STATE["lists"]["appeals"]:
         if want and row["orderSn"] not in want:
             continue
         if cap and (ok + fail) >= cap:
             break
+        if stop_wanted():
+            stopped = True
+            break
+        r = "error"
         try:
             r = core.appeal_one(page, cfg, row["raw"], None if amt == "auto" else _num(amt), dry)
             if r in ("ok", "dry"):
@@ -376,6 +395,7 @@ def j_appeals_run(pw, payload):
                 push_log("  该单不在维权申诉队列, 已跳过(明细见上)")
         except Exception as e:
             fail += 1
+            r = "error"
             push_log("  失败: " + str(e)[:200])
             try:
                 push_log("    当前页: %s | 表格=%d | 弹窗=%d | 标签页=%d" % (
@@ -385,10 +405,11 @@ def j_appeals_run(pw, payload):
                     len(STATE["ctx"].pages)))
             except Exception:
                 pass
+        results.append({"sn": row["orderSn"], "result": r if r in ("ok", "dry", "fail", "probe") else "error"})
         _lo, _hi = core.parse_delay(payload.get("delay") or cfg["申诉"].get("delay", "2,4"))
         time.sleep(core.random.uniform(_lo, _hi))
-    push_log("申诉结束: 成功 %d, 失败 %d" % (ok, fail))
-    return {"ok": True, "done": ok, "fail": fail}
+    push_log("申诉结束: 成功 %d, 失败 %d%s" % (ok, fail, " (中途停止)" if stopped else ""))
+    return {"ok": True, "done": ok, "fail": fail, "results": results, "stopped": stopped}
 
 
 def _num(v):
@@ -657,12 +678,19 @@ def j_eval_run(pw, payload):
     except Exception:
         pass
     ok = fail = skip = 0
+    results = []
+    stopped = False
+    stop_reset()
     for row in STATE["lists"]["reviews"]:
         sn = str(row.get("orderSn") or "")
         if want and sn not in want:
             continue
+        if stop_wanted():
+            stopped = True
+            break
         try:
             r = eval_action(page, row, o, dry)
+            results.append({"sn": sn, "result": r if r in ("ok", "dry", "limit") else "skip"})
             if r == "limit":
                 push_log("次数达上限, 停止")
                 break
@@ -673,11 +701,12 @@ def j_eval_run(pw, payload):
                 skip += 1
         except Exception as e:
             fail += 1
+            results.append({"sn": sn, "result": "error", "msg": str(e)[:120]})
             push_log("  失败 %s: %s" % (sn, str(e)[:120]))
         lo, hi = core.parse_delay(delay)
         time.sleep(core.random.uniform(lo, hi))
-    push_log("%s 结束: 成功 %d, 失败 %d, 跳过 %d" % (names.get(mode, mode), ok, fail, skip))
-    return {"ok": True, "done": ok, "fail": fail, "skip": skip}
+    push_log("%s 结束: 成功 %d, 失败 %d, 跳过 %d%s" % (names.get(mode, mode), ok, fail, skip, " (中途停止)" if stopped else ""))
+    return {"ok": True, "done": ok, "fail": fail, "skip": skip, "results": results, "stopped": stopped}
 
 
 def refresh_shop(quiet=False):
@@ -898,7 +927,12 @@ def j_complaints_run(pw, payload):
 
     ok = fail = skip = 0
     results = []
+    stopped = False
+    stop_reset()
     for idx, sn in enumerate(order, 1):
+        if stop_wanted():
+            stopped = True
+            break
         row = rows_by_sn.get(sn)
         if not row:
             # 列表里没有(可能已处理/被过滤), 用最小信息继续尝试
@@ -923,8 +957,8 @@ def j_complaints_run(pw, payload):
         _lo, _hi = core.parse_delay(payload.get("delay") or sec.get("delay", "2,4"))
         time.sleep(core.random.uniform(_lo, _hi))
 
-    push_log("负向体验申诉结束: 成功 %d, 失败 %d, 跳过 %d (目标 %d 条)" % (ok, fail, skip, len(order)))
-    return {"ok": True, "done": ok, "fail": fail, "skip": skip, "results": results}
+    push_log("负向体验申诉结束: 成功 %d, 失败 %d, 跳过 %d (目标 %d 条)%s" % (ok, fail, skip, len(order), " (中途停止)" if stopped else ""))
+    return {"ok": True, "done": ok, "fail": fail, "skip": skip, "results": results, "stopped": stopped}
 
 
 def j_open(pw, payload):
@@ -1027,6 +1061,10 @@ class H(BaseHTTPRequestHandler):
             STATE["sniff"] = bool(payload.get("on"))
             push_log("接口记录器: " + ("开" if STATE["sniff"] else "关"))
             return self._send(200, {"ok": True, "on": STATE["sniff"]})
+        if p == "/api/stop":
+            STATE["stop"] = True
+            push_log("界面请求停止: 当前这条做完后停下")
+            return self._send(200, {"ok": True})
         if p == "/api/login/check":
             return self._send(200, reply(j_login_check))
         if p == "/api/save":
@@ -1059,6 +1097,18 @@ class H(BaseHTTPRequestHandler):
                 upd.append(("举报", "type", payload["rtype"]))
             if payload.get("rmsg") is not None:
                 upd.append(("举报", "msg", payload["rmsg"]))
+            if payload.get("max") is not None:
+                upd.append(("申诉", "max", payload["max"]))
+            if payload.get("c_pages"):
+                upd.append(("申诉", "complain_pages", payload["c_pages"]))
+            if payload.get("scores") is not None:
+                upd.append(("举报", "scores", payload["scores"]))
+            if payload.get("days") is not None:
+                upd.append(("举报", "days", payload["days"]))
+            if payload.get("pages"):
+                upd.append(("举报", "pages", payload["pages"]))
+            if payload.get("reply_text") is not None:
+                upd.append(("举报", "reply_msg", payload["reply_text"]))
             if payload.get("delay"):
                 for sec in ("账号", "申诉", "举报"):
                     upd.append((sec, "delay", payload["delay"]))
