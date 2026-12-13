@@ -537,6 +537,15 @@ def eval_action(page, row, o, dry):
         return "skip"
     if mode == "reply" and str(row.get("reply") or "").strip():
         return "skip"
+    if mode in ("report", "appeal"):
+        # 界面已经拦过一次; 这里再挡一道, 举报/申诉只对 1~2 星, 防止误举报好评
+        try:
+            low = int(row.get("descScore")) <= 2
+        except Exception:
+            low = False
+        if not low:
+            push_log("  订单 %s 不是 1~2 星差评, 不%s, 跳过" % (order_sn, "举报" if mode == "report" else "申诉"))
+            return "skip"
 
     head = str(row.get("goodsName") or "")[:12]
     if not order_sn:

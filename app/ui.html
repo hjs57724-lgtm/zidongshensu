@@ -280,6 +280,10 @@ function toast(msg, ms){
   clearTimeout(_tt); _tt = setTimeout(function(){ t.classList.remove('show'); }, ms || 2600);
 }
 function val(id){ var n = $(id); return n ? n.value : ''; }
+/* 设置里的数字: 写错会存进 设置.ini, 下次跑或命令行工具直接报错, 所以保存前先挡住 */
+function isWhole(s, min){ return /^\d+$/.test(s) && parseInt(s, 10) >= (min || 0); }
+function normDelay(s){ s = String(s || '').replace(/，/g, ',').replace(/\s/g, ''); return /^\d+(\.\d+)?,\d+(\.\d+)?$/.test(s) ? s : null; }
+var DELAY_TIP = '间隔要写成两个数，例如 2,4';
 function stars(n){ n = parseInt(n, 10); if(!(n >= 1 && n <= 5)) return ''; return '★★★★★'.slice(0, n) + '☆☆☆☆☆'.slice(0, 5 - n); }
 
 /* 弹窗: {title, body, buttons:[{text, cls, value}], cancelValue} -> Promise(value)
@@ -586,12 +590,16 @@ function editAppeal(){
       fld('每单间隔（秒）', h('input', {type:'text', id:'xDelay', value:c.delay}), '例如 2,4 = 每单之间随机等 2~4 秒'))
   ], function(){
     var m = val('xAmtMode'), amount = m === 'fixed' ? val('xAmt').trim() : m;
-    if(m === 'fixed' && !(parseFloat(amount) > 0)){ toast('固定金额要填一个大于 0 的数'); return false; }
+    if(m === 'fixed' && !(/^\d+(\.\d{1,2})?$/.test(amount) && parseFloat(amount) > 0)){ toast('固定金额要填一个大于 0 的数，例如 12.5'); return false; }
+    var mx = val('xMax').trim() || '0', pm = val('xPicMax').trim() || '3', dly = normDelay(val('xDelay').trim() || '2,4');
+    if(!isWhole(mx)){ toast('每轮最多处理几单要填整数，0 = 不限'); return false; }
+    if(!isWhole(pm)){ toast('图片最多几张要填整数'); return false; }
+    if(!dly){ toast(DELAY_TIP); return false; }
     var msg = val('xMsg').trim(); if(!msg){ toast('话术不能为空'); return false; }
     c.amount = amount; c.reasonGoods = val('xReason').trim() || '非以上申诉原因';
     if(kind === '运费申诉') c.msgFreight = msg; else c.msgGoods = msg;
-    c.picMode = val('xPic'); c.picDir = val('xPicDir').trim(); c.picMax = val('xPicMax').trim() || '3';
-    c.max = val('xMax').trim() || '0'; c.delay = val('xDelay').trim() || '2,4';
+    c.picMode = val('xPic'); c.picDir = val('xPicDir').trim(); c.picMax = pm;
+    c.max = mx; c.delay = dly;
     var p = {amount:c.amount, reason_goods:c.reasonGoods, pic_mode:c.picMode, pic_dir:c.picDir, pic_max:c.picMax, max:c.max, delay:c.delay};
     if(kind === '运费申诉') p.msg_freight = msg; else p.msg_goods = msg;
     return post('/api/save', p);
@@ -645,7 +653,10 @@ function editComplaint(){
     fld('列表最多翻几页', h('input', {type:'text', id:'xCP', value:c.cPages})),
     fld('每条间隔（秒）', h('input', {type:'text', id:'xCD', value:c.delay}), '例如 2,4'))], function(){
     var t = val('xCT').trim(); if(!t){ toast('说明不能为空'); return false; }
-    c.cReason = val('xCR').trim(); c.cText = t; c.cPages = val('xCP').trim() || '3'; c.delay = val('xCD').trim() || '2,4';
+    var cp = val('xCP').trim() || '3', dly = normDelay(val('xCD').trim() || '2,4');
+    if(!isWhole(cp, 1)){ toast('翻几页要填大于 0 的整数'); return false; }
+    if(!dly){ toast(DELAY_TIP); return false; }
+    c.cReason = val('xCR').trim(); c.cText = t; c.cPages = cp; c.delay = dly;
     return post('/api/save', {c_reason:c.cReason, c_text:c.cText, c_pages:c.cPages, delay:c.delay});
   });
 }
@@ -734,7 +745,12 @@ function editEval(p){
       fld('弹窗标题关键字', h('input', {type:'text', id:'xDlg', value:o.dialog}))))
   ], function(){
     var t = val('xText').trim(); if(!t){ toast('内容不能为空'); return false; }
-    c.scores = val('xSc').replace(/，/g, ',').replace(/\s/g, ''); c.days = val('xDays').trim(); c.pages = val('xPages').trim() || '3'; c.delay = val('xDl').trim() || '2,4';
+    var sc = val('xSc').replace(/，/g, ',').replace(/\s/g, ''), dy = val('xDays').trim() || '90', pg = val('xPages').trim() || '3', dly = normDelay(val('xDl').trim() || '2,4');
+    if(!/^([1-5](,[1-5])*)?$/.test(sc)){ toast('描述分只能填 1~5，用逗号隔开，例如 1,2'); return false; }
+    if(!isWhole(dy, 1)){ toast('最近几天要填大于 0 的整数'); return false; }
+    if(!isWhole(pg, 1)){ toast('翻几页要填大于 0 的整数'); return false; }
+    if(!dly){ toast(DELAY_TIP); return false; }
+    c.scores = sc; c.days = dy; c.pages = pg; c.delay = dly;
     var save = {delay:c.delay, scores:c.scores, days:c.days, pages:c.pages};
     if(p === 'negative'){ c.nReason = val('xRadio'); c.nText = t; c.nAction = val('xAct').trim() || '举报'; c.nDialog = val('xDlg').trim() || '举报该评价'; save.n_reason = c.nReason; save.n_text = t; }
     if(p === 'report'){ c.rType = val('xRadio').trim() || '利用评价要挟'; c.rText = t; c.rAction = val('xAct').trim() || '举报'; c.rDialog = val('xDlg').trim() || '举报该评价'; save.rtype = c.rType; save.rmsg = t; }
@@ -825,7 +841,7 @@ function pageSettings(v){
   v.appendChild(h('div', {cls:'card'}, h('div', {cls:'hd'}, h('h3', {text:'通用'})), h('div', {cls:'bd'},
     h('div', {cls:'grid'},
       fld('默认操作间隔（秒）', h('div', {cls:'inl'}, dl,
-        h('button', {cls:'btn', onclick:function(){ var d = dl.value.trim() || '2,4'; c.delay = d; post('/api/save', {delay:d}).then(function(r){ toast(r.ok ? '已保存' : '保存失败'); }); }}, '保存')),
+        h('button', {cls:'btn', onclick:function(){ var d = normDelay(dl.value.trim() || '2,4'); if(!d){ toast(DELAY_TIP); return; } c.delay = d; post('/api/save', {delay:d}).then(function(r){ toast(r.ok ? '已保存' : '保存失败'); }); }}, '保存')),
         '例如 2,4 = 每条之间随机等 2~4 秒。太快容易触发平台风控'),
       h('div', {cls:'f'}, h('label', {text:'接口记录器'}), h('div', {cls:'tg'}, sw, h('div', {cls:'help', style:'margin-top:0',
         text:'打开后，刷新列表时会把拼多多接口的请求记进运行日志，用来排查页面改版。平时不用开。'})))))));
