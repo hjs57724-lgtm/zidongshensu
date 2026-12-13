@@ -282,8 +282,15 @@ function toast(msg, ms){
 function val(id){ var n = $(id); return n ? n.value : ''; }
 /* 设置里的数字: 写错会存进 设置.ini, 下次跑或命令行工具直接报错, 所以保存前先挡住 */
 function isWhole(s, min){ return /^\d+$/.test(s) && parseInt(s, 10) >= (min || 0); }
-function normDelay(s){ s = String(s || '').replace(/，/g, ',').replace(/\s/g, ''); return /^\d+(\.\d+)?,\d+(\.\d+)?$/.test(s) ? s : null; }
-var DELAY_TIP = '间隔要写成两个数，例如 2,4';
+var MIN_DELAY = 1;   // 和后台 core.MIN_DELAY 一致: 每条之间至少等 1 秒
+function normDelay(s){ s = String(s || '').replace(/，/g, ',').replace(/\s/g, ''); if(!/^\d+(\.\d+)?,\d+(\.\d+)?$/.test(s)) return null;
+  var p = s.split(',').map(parseFloat); return (p[0] >= MIN_DELAY && p[1] >= p[0]) ? s : null; }
+var DELAY_TIP = '间隔要写成两个数，例如 2,4。最少 ' + MIN_DELAY + ' 秒，后一个不能比前一个小';
+function capOf(v){ return parseInt(v, 10) || 0; }
+function capText(v){ return capOf(v) ? String(capOf(v)) : '不限'; }
+/* 按列表顺序取勾选的, 超过每轮上限的这次不发给后台 */
+function pickCapped(rows, key, idOf, cap){ var ids = (rows || []).map(idOf).filter(function(x){ return S.sel[key][x]; }); return cap && ids.length > cap ? ids.slice(0, cap) : ids; }
+var CAP_TIP = '0 = 不限。勾得再多，一轮也只做这么多';
 function stars(n){ n = parseInt(n, 10); if(!(n >= 1 && n <= 5)) return ''; return '★★★★★'.slice(0, n) + '☆☆☆☆☆'.slice(0, 5 - n); }
 
 /* 弹窗: {title, body, buttons:[{text, cls, value}], cancelValue} -> Promise(value)
@@ -337,8 +344,9 @@ function initCfg(st){
     amount: a.amount || 'auto', max: a.max || '3', reasonGoods: a.reason_goods || '非以上申诉原因',
     msgGoods: (a['msg_货款'] || '').trim() || DEF.msgGoods, msgFreight: (a['msg_运费'] || '').trim() || DEF.msgFreight,
     picMode: a.pic_mode || 'auto', picDir: a.pic_dir == null ? 'pics' : a.pic_dir, picMax: a.pic_max || '3',
-    cPages: a.complain_pages || '3', cReason: a.complain_reason || '', cText: (a.msg_complain || '').trim() || DEF.cText,
+    cPages: a.complain_pages || '3', cMax: a.complain_max || '3', cReason: a.complain_reason || '', cText: (a.msg_complain || '').trim() || DEF.cText,
     scores: r.scores == null ? '1,2' : r.scores, days: r.days || '90', pages: r.pages || '3',
+    rMax: r.max || '3', nMax: r.negative_max || '3', replyMax: r.reply_max || '10',
     nReason: r.negative_reason || '利用评价要挟', nText: (r.negative_text || '').trim() || DEF.nText,
     rType: r.type || '利用评价要挟', rText: (r.msg || '').trim() || DEF.rText,
     replyText: (r.reply_msg || '').trim() || DEF.replyText,
@@ -586,8 +594,8 @@ function editAppeal(){
       fld('最多几张', h('input', {type:'text', id:'xPicMax', value:c.picMax}), '单张不超过 5MB')),
     h('div', {cls:'sec', text:'节奏'}),
     h('div', {cls:'grid'},
-      fld('每轮最多处理几单', h('input', {type:'text', id:'xMax', value:c.max}), '0 = 不限。勾得再多，一轮也只做这么多'),
-      fld('每单间隔（秒）', h('input', {type:'text', id:'xDelay', value:c.delay}), '例如 2,4 = 每单之间随机等 2~4 秒'))
+      fld('每轮最多处理几单', h('input', {type:'text', id:'xMax', value:c.max}), CAP_TIP),
+      fld('每单间隔（秒）', h('input', {type:'text', id:'xDelay', value:c.delay}), '例如 2,4 = 每单之间随机等 2~4 秒，最少 1 秒'))
   ], function(){
     var m = val('xAmtMode'), amount = m === 'fixed' ? val('xAmt').trim() : m;
     if(m === 'fixed' && !(/^\d+(\.\d{1,2})?$/.test(amount) && parseFloat(amount) > 0)){ toast('固定金额要填一个大于 0 的数，例如 12.5'); return false; }
@@ -611,7 +619,7 @@ function pageComplaint(v){
   var c = S.cfg, rows = S.complaints;
   v.appendChild(head('负向体验申诉', '平台记了负向体验的客诉工单，逐条「我要申诉」→ 选原因 → 填说明 → 提交。',
     [h('button', {cls:'btn pri need-idle', onclick:loadComplaints}, icon('refresh'), '刷新工单')]));
-  v.appendChild(h('div', {cls:'stats'}, stat(rows ? rows.length : '—', '可申诉工单'), selStat('complaint')));
+  v.appendChild(h('div', {cls:'stats'}, stat(rows ? rows.length : '—', '可申诉工单'), selStat('complaint'), stat(capText(c.cMax), '每轮最多处理')));
   v.appendChild(resultBox('complaint'));
   v.appendChild(summary([['申诉原因', c.cReason || '选页面上第一个'], ['说明', c.cText.length > 34 ? c.cText.slice(0, 34) + '…' : c.cText], ['列表翻页', '最多 ' + c.cPages + ' 页'], ['间隔', c.delay + ' 秒']], editComplaint));
   v.appendChild(listCard({
@@ -633,16 +641,16 @@ function loadComplaints(){
   });
 }
 function runComplaint(dry){
-  var tks = selKeys('complaint'); if(!tks.length) return;
-  var c = S.cfg;
+  var picked = selKeys('complaint'); if(!picked.length) return;
+  var c = S.cfg, tks = pickCapped(S.complaints, 'complaint', function(r){ return r.ticketSn; }, capOf(c.cMax));
   var go_ = function(){
     busy(true, dry ? '正在演练负向体验申诉' : '正在提交负向体验申诉');
-    post('/api/complaints/run', {tickets:tks, dry:dry, reason:c.cReason, text:c.cText, delay:c.delay}).then(function(d){
+    post('/api/complaints/run', {tickets:tks, dry:dry, reason:c.cReason, text:c.cText, delay:c.delay, max:c.cMax}).then(function(d){
       busy(false); afterRun('complaint', 'complaint', d, dry, tks, '负向体验申诉');
     });
   };
   if(dry) return go_();
-  confirmReal({key:'complaint', what:'负向体验申诉', ids:tks, unit:'条', verb:'提交',
+  confirmReal({key:'complaint', what:'负向体验申诉', ids:tks, picked:picked.length, unit:'条', verb:'提交',
     lines:['原因：' + (c.cReason || '页面第一个') + '；说明：' + c.cText.slice(0, 40)]}).then(function(ok){ if(ok) go_(); });
 }
 function editComplaint(){
@@ -651,17 +659,21 @@ function editComplaint(){
     fld('申诉原因', h('input', {type:'text', id:'xCR', value:c.cReason, placeholder:'留空 = 选页面上第一个原因'}), '要和页面上的选项文字一致', true),
     fld('申诉说明', h('textarea', {id:'xCT', rows:5, value:c.cText}), null, true),
     fld('列表最多翻几页', h('input', {type:'text', id:'xCP', value:c.cPages})),
+    fld('每轮最多处理几条', h('input', {type:'text', id:'xCM', value:c.cMax}), CAP_TIP),
     fld('每条间隔（秒）', h('input', {type:'text', id:'xCD', value:c.delay}), '例如 2,4'))], function(){
     var t = val('xCT').trim(); if(!t){ toast('说明不能为空'); return false; }
     var cp = val('xCP').trim() || '3', dly = normDelay(val('xCD').trim() || '2,4');
+    var cm = val('xCM').trim() || '0';
     if(!isWhole(cp, 1)){ toast('翻几页要填大于 0 的整数'); return false; }
+    if(!isWhole(cm)){ toast('每轮最多处理几条要填整数，0 = 不限'); return false; }
     if(!dly){ toast(DELAY_TIP); return false; }
-    c.cReason = val('xCR').trim(); c.cText = t; c.cPages = cp; c.delay = dly;
-    return post('/api/save', {c_reason:c.cReason, c_text:c.cText, c_pages:c.cPages, delay:c.delay});
+    c.cReason = val('xCR').trim(); c.cText = t; c.cPages = cp; c.cMax = cm; c.delay = dly;
+    return post('/api/save', {c_reason:c.cReason, c_text:c.cText, c_pages:c.cPages, c_max:c.cMax, delay:c.delay});
   });
 }
 
 /* ---------- 评价三页: 差评申诉 / 差评举报 / 评价回复 ---------- */
+var EV_CAP = {negative:'nMax', report:'rMax', reply:'replyMax'}, EV_CAP_SAVE = {negative:'n_max', report:'r_max', reply:'reply_max'};
 var EV = {
   negative:{mode:'appeal', title:'差评申诉', desc:'对 1~2 星差评申诉。评价页只有「举报」入口，所以走举报里的恶意差评通道。', real:'提交申诉', verb:'提交', what:'差评申诉',
     st:function(){ return h('span', {cls:'pill', text:'待申诉'}); }},
@@ -682,7 +694,7 @@ function pageEval(v, p){
   var low = rows ? rows.filter(function(r){ return parseInt(r.descScore, 10) <= 2; }).length : '—';
   var todo = rows ? rows.filter(function(r){ return p === 'report' ? !r.reported : p === 'reply' ? !r.replied : true; }).length : '—';
   v.appendChild(h('div', {cls:'stats'}, stat(rows ? rows.length : '—', '列表里的评价'), stat(low, '1~2 星'),
-    stat(todo, p === 'reply' ? '还没回复' : p === 'report' ? '还没举报' : '待申诉'), selStat('eval')));
+    stat(todo, p === 'reply' ? '还没回复' : p === 'report' ? '还没举报' : '待申诉'), selStat('eval'), stat(capText(c[EV_CAP[p]]), '每轮最多处理')));
   v.appendChild(resultBox(p));
   var pairs = [['筛选', (c.scores ? c.scores.split(',').join('、') + ' 星' : '全部星级') + '，近 ' + (c.days || '不限') + ' 天，最多 ' + c.pages + ' 页']];
   if(o.radio) pairs.push(['理由', o.radio]);
@@ -709,21 +721,21 @@ function loadEvals(){
   });
 }
 function runEval(p, dry){
-  var e = EV[p], ids = selKeys('eval'); if(!ids.length) return;
-  var c = S.cfg, o = evOpts(p);
+  var e = EV[p], picked = selKeys('eval'); if(!picked.length) return;
+  var c = S.cfg, o = evOpts(p), ids = pickCapped(S.evals, 'eval', function(r){ return r.orderSn; }, capOf(c[EV_CAP[p]]));
   if(p !== 'reply'){
-    var high = (S.evals || []).filter(function(r){ return ids.indexOf(r.orderSn) >= 0 && !(parseInt(r.descScore, 10) <= 2); });
+    var high = (S.evals || []).filter(function(r){ return picked.indexOf(r.orderSn) >= 0 && !(parseInt(r.descScore, 10) <= 2); });
     if(high.length){ info('勾选里有不是差评的', ['有 ' + high.length + ' 条不是 1~2 星（例如 ' + high[0].orderSn + '）。对好评' + e.verb + '容易被平台判成恶意操作，先把它们取消勾选。']); return; }
   }
   var go_ = function(){
     busy(true, (dry ? '正在演练' : '正在') + e.what);
     post('/api/eval/run', {mode:e.mode, orders:ids, dry:dry, scores:c.scores, days:c.days, pages:c.pages,
-      action:o.action, dialog:o.dialog, radio:o.radio, text:o.text, delay:c.delay}).then(function(d){
+      action:o.action, dialog:o.dialog, radio:o.radio, text:o.text, delay:c.delay, max:c[EV_CAP[p]]}).then(function(d){
       busy(false); afterRun(p, 'eval', d, dry, ids, e.what);
     });
   };
   if(dry) return go_();
-  confirmReal({key:'eval', what:e.what, ids:ids, unit:'条', verb:e.verb,
+  confirmReal({key:'eval', what:e.what, ids:ids, picked:picked.length, unit:'条', verb:e.verb,
     lines:[(o.radio ? '理由：' + o.radio + '；' : '') + (p === 'reply' ? '回复：' : '说明：') + o.text.slice(0, 40)]}).then(function(ok){ if(ok) go_(); });
 }
 function editEval(p){
@@ -737,7 +749,8 @@ function editEval(p){
       fld('描述分', h('input', {type:'text', id:'xSc', value:c.scores}), '逗号隔开，例如 1,2。留空 = 全部星级'),
       fld('最近几天', h('input', {type:'text', id:'xDays', value:c.days}), '例如 90'),
       fld('最多翻几页', h('input', {type:'text', id:'xPages', value:c.pages})),
-      fld('每条间隔（秒）', h('input', {type:'text', id:'xDl', value:c.delay}), '例如 2,4')),
+      fld('每条间隔（秒）', h('input', {type:'text', id:'xDl', value:c.delay}), '例如 2,4'),
+      fld('每轮最多处理几条', h('input', {type:'text', id:'xEM', value:c[EV_CAP[p]]}), CAP_TIP)),
     h('div', {cls:'sec', text:p === 'reply' ? '回复内容' : (p === 'report' ? '举报内容' : '申诉内容')}),
     g,
     h('details', {cls:'adv'}, h('summary', {text:'高级：页面改版时才需要改'}), h('div', {cls:'grid', style:'margin-top:12px'},
@@ -749,9 +762,12 @@ function editEval(p){
     if(!/^([1-5](,[1-5])*)?$/.test(sc)){ toast('描述分只能填 1~5，用逗号隔开，例如 1,2'); return false; }
     if(!isWhole(dy, 1)){ toast('最近几天要填大于 0 的整数'); return false; }
     if(!isWhole(pg, 1)){ toast('翻几页要填大于 0 的整数'); return false; }
+    var em = val('xEM').trim() || '0';
+    if(!isWhole(em)){ toast('每轮最多处理几条要填整数，0 = 不限'); return false; }
     if(!dly){ toast(DELAY_TIP); return false; }
-    c.scores = sc; c.days = dy; c.pages = pg; c.delay = dly;
+    c.scores = sc; c.days = dy; c.pages = pg; c.delay = dly; c[EV_CAP[p]] = em;
     var save = {delay:c.delay, scores:c.scores, days:c.days, pages:c.pages};
+    save[EV_CAP_SAVE[p]] = em;
     if(p === 'negative'){ c.nReason = val('xRadio'); c.nText = t; c.nAction = val('xAct').trim() || '举报'; c.nDialog = val('xDlg').trim() || '举报该评价'; save.n_reason = c.nReason; save.n_text = t; }
     if(p === 'report'){ c.rType = val('xRadio').trim() || '利用评价要挟'; c.rText = t; c.rAction = val('xAct').trim() || '举报'; c.rDialog = val('xDlg').trim() || '举报该评价'; save.rtype = c.rType; save.rmsg = t; }
     if(p === 'reply'){ c.replyText = t; c.replyAction = val('xAct').trim() || '回复'; c.replyDialog = val('xDlg').trim() || '回复'; save.reply_text = t; }
@@ -842,7 +858,7 @@ function pageSettings(v){
     h('div', {cls:'grid'},
       fld('默认操作间隔（秒）', h('div', {cls:'inl'}, dl,
         h('button', {cls:'btn', onclick:function(){ var d = normDelay(dl.value.trim() || '2,4'); if(!d){ toast(DELAY_TIP); return; } c.delay = d; post('/api/save', {delay:d}).then(function(r){ toast(r.ok ? '已保存' : '保存失败'); }); }}, '保存')),
-        '例如 2,4 = 每条之间随机等 2~4 秒。太快容易触发平台风控'),
+        '例如 2,4 = 每条之间随机等 2~4 秒，最少 1 秒。各页「改设置」里的间隔也是这一项'),
       h('div', {cls:'f'}, h('label', {text:'接口记录器'}), h('div', {cls:'tg'}, sw, h('div', {cls:'help', style:'margin-top:0',
         text:'打开后，刷新列表时会把拼多多接口的请求记进运行日志，用来排查页面改版。平时不用开。'})))))));
   v.appendChild(h('div', {cls:'card'}, h('div', {cls:'hd'}, h('h3', {text:'关于'})), h('div', {cls:'bd'},
