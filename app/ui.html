@@ -2,838 +2,997 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<title>飞鸟工具箱 · 复刻</title>
+<title>自动申诉工作台</title>
 <style>
 :root{
-  --brand:#ff6a2b; --brand-d:#e85a1c; --bg:#f5f6f8; --side:#f7f8fa; --line:#e8eaee;
-  --fg:#1f2329; --dim:#8a919f; --ok:#22c55e; --warn:#f59e0b; --err:#ef4444; --card:#fff;
+  --blue:#2f6bed; --blue-d:#2559cc; --blue-bg:#eef3fe; --bg:#f7f8fa; --side:#fff; --line:#e7e9ee;
+  --fg:#1f2329; --fg2:#4a505c; --dim:#8a919f; --red:#e5484d; --red-bg:#fff1f1; --orange:#f59e0b;
+  --orange-bg:#fff6e5; --green:#16a34a; --green-bg:#ecfdf3; --card:#fff; --r:10px;
 }
 *{box-sizing:border-box}
 html,body{height:100%}
-body{margin:0;font:14px/1.6 "Microsoft YaHei",system-ui,-apple-system,sans-serif;color:var(--fg);background:var(--bg);overflow:hidden}
-button{font:inherit;cursor:pointer}
-.app{display:flex;height:100vh}
+body{margin:0;font:14px/1.6 "Microsoft YaHei","PingFang SC",system-ui,-apple-system,sans-serif;color:var(--fg);background:var(--bg);overflow:hidden}
+button,input,select,textarea{font:inherit;color:inherit}
+button{cursor:pointer}
+svg.i{width:16px;height:16px;flex:0 0 16px;stroke:currentColor;fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
 
-/* ---------- 左侧 ---------- */
-aside{width:252px;flex:0 0 252px;background:var(--side);border-right:1px solid var(--line);display:flex;flex-direction:column;overflow:hidden}
-.logo{height:58px;display:flex;align-items:center;gap:9px;padding:0 16px;border-bottom:1px solid var(--line)}
-.logo .mark{width:30px;height:30px;border-radius:8px;background:linear-gradient(135deg,var(--brand),#ff9a5b);color:#fff;display:grid;place-items:center;font-weight:700;font-size:15px}
-.logo b{font-size:15px;letter-spacing:.3px}
-.logo span{display:block;font-size:9px;color:var(--dim);letter-spacing:2px;line-height:1}
-.search{margin:10px 12px;position:relative}
-.search input{width:100%;height:32px;border:1px solid var(--line);border-radius:16px;background:#fff;padding:0 12px 0 30px;outline:none;font:inherit;font-size:13px}
-.search::before{content:"⌕";position:absolute;left:11px;top:5px;color:var(--dim);font-size:15px}
-nav{flex:1;overflow:auto;padding:4px 0 20px}
-.group{margin-bottom:2px}
-.gh{display:flex;align-items:center;gap:8px;padding:9px 14px;cursor:pointer;user-select:none;font-weight:600;font-size:13.5px}
-.gh:hover{background:#eef0f4}
-.gh .ico{width:18px;height:18px;border-radius:5px;background:var(--brand);color:#fff;display:grid;place-items:center;font-size:11px}
-.gh .arw{margin-left:auto;color:var(--dim);font-size:11px;transition:transform .15s}
-.group.closed .arw{transform:rotate(-90deg)}
-.group.closed .items{display:none}
-.items{display:grid;grid-template-columns:1fr 1fr;gap:2px 4px;padding:2px 10px 10px}
-.items a{position:relative;display:block;padding:6px 5px;border-radius:7px;color:#40454f;text-decoration:none;font-size:12.5px;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.items a:hover{background:#fff;color:var(--brand);box-shadow:0 1px 4px rgba(0,0,0,.06)}
-.items a.on{background:#fff;color:var(--brand);font-weight:600;box-shadow:0 1px 4px rgba(0,0,0,.08)}
-.items a .fire{font-size:10px;margin-left:2px}
-.foot{padding:10px 14px;border-top:1px solid var(--line);font-size:11.5px;color:var(--dim)}
+/* 顶栏 */
+.top{height:46px;display:flex;align-items:center;gap:10px;padding:0 16px;background:#fff;border-bottom:1px solid var(--line)}
+.brand{display:flex;align-items:center;gap:9px;width:216px;font-weight:600;font-size:15px}
+.brand .mk{width:24px;height:24px;border-radius:6px;background:var(--blue);color:#fff;display:grid;place-items:center}
+.brand .mk svg{width:14px;height:14px;stroke-width:2.2}
+.chip{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 12px;border:1px solid var(--line);border-radius:14px;font-size:12.5px;color:var(--fg2);background:#fff;white-space:nowrap}
+.chip .dot{width:7px;height:7px;border-radius:50%;background:#c4c8d0}
+.chip.ok .dot{background:var(--green)}
+.chip.no .dot{background:var(--red)}
+.chip.run{background:var(--orange-bg);border-color:#fde2b0;color:#9a5b00;font-weight:600}
+.chip.link{cursor:pointer}
+.chip.link:hover{border-color:#cfd4dc}
+.grow{flex:1}
 
-/* ---------- 右侧 ---------- */
-main{flex:1;display:flex;flex-direction:column;min-width:0}
-.topbar{height:56px;flex:0 0 56px;background:#fff;border-bottom:1px solid var(--line);display:flex;align-items:center;gap:10px;padding:0 18px}
-.chip{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 12px;border:1px solid var(--line);border-radius:14px;font-size:12.5px;color:#4a505c;background:#fbfbfc}
-.chip b{color:var(--brand)}
-.chip.ok{border-color:#bbf7d0;background:#f0fdf4;color:#15803d}
-.chip.no{border-color:#fecaca;background:#fef2f2;color:#b91c1c}
-.spacer{flex:1}
-.ghost{height:28px;padding:0 12px;border:1px solid var(--line);border-radius:14px;background:#fff;color:#4a505c;font-size:12.5px}
-.ghost:hover{border-color:#c9cfd8}
-.content{flex:1;overflow:auto;padding:18px 20px 40px}
-.wrap{max-width:1180px}
+/* 布局 */
+.body{display:flex;height:calc(100vh - 46px)}
+aside{width:232px;flex:0 0 232px;background:var(--side);border-right:1px solid var(--line);display:flex;flex-direction:column;overflow:auto}
+nav{padding:10px 8px 4px}
+.nh{font-size:12px;color:var(--dim);padding:10px 10px 4px}
+.ni{display:flex;align-items:center;gap:10px;height:38px;padding:0 10px;border-radius:8px;color:var(--fg2);cursor:pointer;user-select:none}
+.ni:hover{background:#f3f5f8}
+.ni.on{background:var(--blue-bg);color:var(--blue);font-weight:600}
+.ni .bd{margin-left:auto;min-width:20px;height:20px;padding:0 6px;border-radius:10px;background:var(--blue);color:#fff;font-size:11.5px;display:grid;place-items:center;font-weight:600}
+.ni.off{color:#b3b8c2}
+.ni.off .tag{margin-left:auto;font-size:11px;color:#b3b8c2}
+.sep{height:1px;background:var(--line);margin:8px 0}
+.shops{padding:4px 8px 14px}
+.shops .hd{display:flex;align-items:center;padding:6px 10px 6px;font-size:12px;color:var(--dim)}
+.plus{margin-left:auto;width:28px;height:28px;border:1px solid var(--line);border-radius:7px;background:#fff;display:grid;place-items:center;color:var(--fg2)}
+.plus:hover{border-color:#cfd4dc}
+.shop{display:flex;align-items:center;gap:10px;padding:8px 10px;border-radius:8px;cursor:pointer}
+.shop:hover{background:#f3f5f8}
+.shop.on{background:#f3f5f8;cursor:default}
+.av{width:32px;height:32px;border-radius:8px;display:grid;place-items:center;color:#fff;font-weight:600;flex:0 0 32px}
+.shop .nm{font-size:13.5px;line-height:1.3;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.shop .st{font-size:11.5px;color:var(--dim);display:flex;align-items:center;gap:5px}
+.shop .st i{width:6px;height:6px;border-radius:50%;background:#c4c8d0;display:inline-block}
+.shop .st.ok i{background:var(--green)} .shop .st.no{color:var(--red)} .shop .st.no i{background:var(--red)}
 
-.banner{border-radius:14px;padding:18px 22px;background:linear-gradient(100deg,#fff6ef,#ffece0);border:1px solid #ffe0cc;display:flex;align-items:center;gap:16px;margin-bottom:14px}
-.banner .big{font-size:17px;font-weight:700;color:#8a3b12}
-.banner .sub{font-size:12.5px;color:#a56a45;margin-top:3px}
-.banner .art{margin-left:auto;font-size:26px;opacity:.5}
+main{flex:1;min-width:0;display:flex;flex-direction:column}
+.bar{display:none;align-items:center;gap:10px;padding:9px 20px;font-size:13px;border-bottom:1px solid var(--line)}
+.bar.show{display:flex}
+.bar.warn{background:var(--orange-bg);color:#8a5300}
+.bar.run{background:var(--blue-bg);color:#1f4bb0}
+.bar .msg{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bar .msg b{font-weight:600;margin-right:8px}
+.spin{width:14px;height:14px;border:2px solid #b9cbf7;border-top-color:var(--blue);border-radius:50%;animation:sp .8s linear infinite;flex:0 0 14px}
+@keyframes sp{to{transform:rotate(360deg)}}
+.scroll{flex:1;overflow:auto}
+.page{padding:22px 28px 110px;max-width:1120px}
+.ph{display:flex;align-items:flex-start;gap:16px;margin-bottom:16px}
+.ph h1{margin:0;font-size:20px;font-weight:600;line-height:1.4}
+.ph .ds{color:var(--dim);font-size:13px;margin-top:4px}
+.ph .acts{margin-left:auto;display:flex;gap:10px;align-items:center;flex:0 0 auto;padding-top:2px}
 
-.card{background:var(--card);border:1px solid var(--line);border-radius:12px;margin-bottom:14px}
-.card .hd{padding:12px 16px;border-bottom:1px solid var(--line);display:flex;align-items:center;gap:8px}
-.card .hd h3{margin:0;font-size:13.5px;font-weight:600}
-.card .hd .tip{margin-left:auto;font-size:12px;color:var(--dim)}
-.card .bd{padding:14px 16px}
-.note{font-size:12.5px;color:#6b7280;line-height:1.9;white-space:pre-line}
-.note em{font-style:normal;color:var(--brand)}
+/* 按钮 */
+.btn{height:34px;padding:0 14px;border:1px solid var(--line);border-radius:8px;background:#fff;color:var(--fg);display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
+.btn:hover{border-color:#cdd2da}
+.btn.pri{background:var(--blue);border-color:var(--blue);color:#fff;font-weight:600}
+.btn.pri:hover{background:var(--blue-d)}
+.btn.dng{background:var(--red);border-color:var(--red);color:#fff;font-weight:600}
+.btn.dng:hover{background:#d13438}
+.btn.sm{height:28px;padding:0 10px;font-size:12.5px;border-radius:7px}
+.btn:disabled{opacity:.45;cursor:not-allowed}
+button:focus{outline:none}
+button:focus-visible{outline:2px solid rgba(47,107,237,.55);outline-offset:2px}
+.modal .mf .btn:focus{box-shadow:0 0 0 3px rgba(47,107,237,.22)}
+.seg{display:inline-flex;border:1px solid var(--line);border-radius:8px;overflow:hidden;background:#fff}
+.seg button{height:32px;padding:0 14px;border:0;background:#fff;color:var(--fg2)}
+.seg button+button{border-left:1px solid var(--line)}
+.seg button.on{background:var(--blue-bg);color:var(--blue);font-weight:600}
 
-.form{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px 16px}
-.f label{display:block;font-size:12px;color:#6b7280;margin-bottom:5px}
-.f input,.f select,.f textarea{width:100%;border:1px solid var(--line);border-radius:8px;background:#fff;padding:8px 10px;font:inherit;color:var(--fg);outline:none}
-.f input:focus,.f select:focus,.f textarea:focus{border-color:var(--brand);box-shadow:0 0 0 3px rgba(255,106,43,.1)}
+/* 统计卡 */
+.stats{display:flex;gap:12px;margin-bottom:14px;flex-wrap:wrap}
+.stat{background:#fff;border:1px solid var(--line);border-radius:var(--r);padding:12px 16px;min-width:132px}
+.stat .n{font-size:22px;font-weight:600;line-height:1.3}
+.stat .l{font-size:12px;color:var(--dim)}
+
+/* 卡片 */
+.card{background:#fff;border:1px solid var(--line);border-radius:var(--r);margin-bottom:14px}
+.card>.hd{display:flex;align-items:center;gap:10px;padding:13px 16px;border-bottom:1px solid var(--line)}
+.card>.hd h3{margin:0;font-size:14.5px;font-weight:600}
+.card>.hd .tip{font-size:12px;color:var(--dim)}
+.card>.hd .r{margin-left:auto;display:flex;gap:8px;align-items:center}
+.card>.bd{padding:16px}
+.sum{display:flex;flex-wrap:wrap;gap:8px 18px;font-size:13px;color:var(--fg2)}
+.sum span b{font-weight:500;color:var(--dim);margin-right:6px}
+
+/* 列表 */
+.list{min-height:120px}
+.row{display:flex;align-items:center;gap:12px;padding:11px 16px;border-bottom:1px solid #f1f2f5}
+.row:last-child{border-bottom:0}
+.row:hover{background:#fafbfc}
+.row.head{font-size:12px;color:var(--dim);background:#fafbfc;padding:8px 16px}
+.row input[type=checkbox]{width:16px;height:16px;accent-color:var(--blue);flex:0 0 16px;margin:0;cursor:pointer}
+.c-sn{width:190px;flex:0 0 190px;font-family:Consolas,"SFMono-Regular",monospace;font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.c-sn2{width:170px;flex:0 0 170px;font-family:Consolas,monospace;font-size:12.5px;color:var(--fg2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.c-txt{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.c-txt .sub{display:block;color:var(--dim);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.c-st{width:96px;flex:0 0 96px;text-align:right}
+.c-star{width:78px;flex:0 0 78px;color:#e8a317;letter-spacing:1px;font-size:13px}
+.row.head .c-star{color:var(--dim);letter-spacing:0;font-size:12px}
+.pill{display:inline-block;height:22px;line-height:22px;padding:0 9px;border-radius:6px;font-size:12px;background:#f2f3f5;color:var(--fg2);white-space:nowrap}
+.pill.blue{background:var(--blue-bg);color:var(--blue)}
+.pill.ok{background:var(--green-bg);color:var(--green)}
+.pill.no{background:var(--red-bg);color:var(--red)}
+.pill.warn{background:var(--orange-bg);color:#b26b00}
+.empty{padding:44px 16px;text-align:center;color:var(--dim);font-size:13px}
+.empty b{display:block;color:var(--fg2);font-weight:500;font-size:14px;margin-bottom:4px}
+
+/* 底部操作条 */
+.dock{position:fixed;left:232px;right:0;bottom:0;background:#fff;border-top:1px solid var(--line);padding:12px 28px;display:flex;align-items:center;gap:12px;z-index:5;box-shadow:0 -4px 14px rgba(20,30,50,.04)}
+.dock .info{font-size:13px;color:var(--fg2)}
+.dock .info b{color:var(--fg)}
+
+/* 表单 */
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:14px 16px}
+.f label{display:block;font-size:13px;color:var(--fg);margin-bottom:6px}
+.f .help{font-size:12px;color:var(--dim);margin-top:5px;line-height:1.5}
 .f.wide{grid-column:1/-1}
-.actions{display:flex;gap:10px;flex-wrap:wrap;margin-top:14px}
-.btn{height:34px;padding:0 16px;border-radius:8px;border:1px solid var(--line);background:#fff;color:#374151}
-.btn:hover{border-color:#c9cfd8}
-.btn.primary{background:var(--brand);border-color:var(--brand);color:#fff;font-weight:600}
-.btn.primary:hover{background:var(--brand-d)}
-.btn.danger{background:#fff1f0;border-color:#ffd0cb;color:#c2410c}
-.btn:disabled{opacity:.5;cursor:not-allowed}
+.f input[type=text],.f select,.f textarea{width:100%;height:36px;border:1px solid var(--line);border-radius:8px;background:#fff;padding:0 10px;outline:none}
+.f textarea{height:auto;min-height:92px;padding:8px 10px;resize:vertical;line-height:1.6}
+.f input:focus,.f select:focus,.f textarea:focus{border-color:var(--blue);box-shadow:0 0 0 3px rgba(47,107,237,.12)}
+.f .inl{display:flex;gap:8px;align-items:center}
+.f .inl select{width:auto;flex:0 0 auto}
+.sec{font-size:14px;font-weight:600;margin:22px 0 10px}
+.sec:first-child{margin-top:0}
+details.adv{margin-top:18px}
+details.adv summary{cursor:pointer;color:var(--dim);font-size:12.5px}
+.tg{display:flex;align-items:flex-start;gap:12px}
+.sw{position:relative;width:40px;height:22px;border-radius:11px;background:#d6dae1;flex:0 0 40px;cursor:pointer;border:0;padding:0}
+.sw::after{content:"";position:absolute;left:3px;top:3px;width:16px;height:16px;border-radius:50%;background:#fff;transition:left .15s}
+.sw.on{background:var(--blue)} .sw.on::after{left:21px}
 
-table{width:100%;border-collapse:collapse;font-size:13px}
-th,td{text-align:left;padding:9px 10px;border-bottom:1px solid #f0f2f5;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:360px}
-th{background:#fafbfc;color:#6b7280;font-weight:500;font-size:12px}
-tr:hover td{background:#fcfcfd}
-.mono{font-family:Consolas,monospace;font-size:12.5px}
-.empty{padding:34px;text-align:center;color:var(--dim);font-size:13px}
-.pill{display:inline-block;padding:0 8px;height:20px;line-height:20px;border-radius:10px;font-size:11.5px;background:#f3f4f6;color:#6b7280}
-.pill.ok{background:#ecfdf5;color:#047857}
-.pill.no{background:#fef2f2;color:#b91c1c}
+/* 抽屉 / 弹窗 */
+.mask{position:fixed;inset:0;background:rgba(20,26,38,.32);display:none;z-index:30}
+.mask.show{display:block}
+.drawer{position:fixed;top:0;right:0;bottom:0;width:540px;max-width:92vw;background:#fff;z-index:31;transform:translateX(100%);transition:transform .18s;display:flex;flex-direction:column;box-shadow:-8px 0 28px rgba(20,30,50,.12)}
+.drawer.show{transform:none}
+.drawer .hd{display:flex;align-items:center;gap:10px;padding:16px 20px;border-bottom:1px solid var(--line)}
+.drawer .hd h3{margin:0;font-size:16px;font-weight:600}
+.drawer .bd{flex:1;overflow:auto;padding:18px 20px}
+.drawer .ft{padding:12px 20px;border-top:1px solid var(--line);display:flex;gap:10px;justify-content:flex-end}
+.x{margin-left:auto;width:30px;height:30px;border:0;border-radius:7px;background:transparent;color:var(--dim);display:grid;place-items:center}
+.x:hover{background:#f2f3f5}
+.modal{position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);width:520px;max-width:92vw;background:#fff;border-radius:12px;z-index:41;display:none;padding:22px 24px 18px;box-shadow:0 18px 50px rgba(20,30,50,.22)}
+.modal.show{display:block}
+.mask.m{z-index:40}
+.modal h3{margin:0 0 12px;font-size:17px;font-weight:600}
+.modal .mb{font-size:13.5px;color:var(--fg2);line-height:1.75}
+.modal .mb p{margin:0 0 10px}
+.modal .mb .box{background:var(--bg);border-radius:8px;padding:10px 12px;font-size:12.5px;margin:8px 0 12px;max-height:170px;overflow:auto}
+.modal .mb .box div{font-family:Consolas,monospace;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.modal .mb .warnline{background:var(--orange-bg);color:#8a5300;border-radius:8px;padding:8px 12px;margin:0 0 10px}
+.modal .mf{display:flex;gap:10px;justify-content:flex-end;margin-top:18px}
+.toast{position:fixed;left:50%;top:60px;transform:translateX(-50%);background:#1f2329;color:#fff;padding:9px 16px;border-radius:8px;font-size:13px;z-index:60;opacity:0;transition:opacity .2s;pointer-events:none;max-width:70vw}
+.toast.show{opacity:1}
 
-/* ---------- 日志抽屉 ---------- */
-#drawer{position:fixed;right:0;top:0;bottom:0;width:400px;background:#11151c;color:#d7dde6;transform:translateX(100%);transition:transform .18s;display:flex;flex-direction:column;box-shadow:-8px 0 24px rgba(0,0,0,.18);z-index:20}
-#drawer.open{transform:none}
-#drawer .dh{padding:10px 14px;border-bottom:1px solid #232a35;display:flex;align-items:center;gap:8px;font-size:12.5px;color:#93a0b4}
-#log{flex:1;overflow:auto;padding:10px 12px;font:12.5px/1.6 Consolas,monospace;white-space:pre-wrap;word-break:break-all}
-#log .t{color:#5b6472;margin-right:6px}
-#log .r{color:#ff8a5c}
-.fab{position:fixed;right:18px;bottom:18px;height:36px;padding:0 16px;border-radius:18px;background:#11151c;color:#fff;border:0;box-shadow:0 6px 18px rgba(0,0,0,.22);z-index:21}
+/* 结果 */
+.result{display:none;align-items:flex-start;gap:12px;background:#fff;border:1px solid var(--line);border-left:3px solid var(--blue);border-radius:var(--r);padding:12px 16px;margin-bottom:14px;font-size:13px}
+.result.show{display:flex}
+.result.ok{border-left-color:var(--green)}
+.result.bad{border-left-color:var(--red)}
+.result .t{font-weight:600;margin-bottom:2px}
+.result .d{color:var(--fg2)}
+
+/* 日志 */
+.logbox{background:#11151c;color:#d7dde6;border-radius:var(--r);padding:12px 14px;font:12.5px/1.65 Consolas,"SFMono-Regular",monospace;height:calc(100vh - 230px);min-height:300px;overflow:auto;white-space:pre-wrap;word-break:break-all}
+.logbox .t{color:#5b6472;margin-right:8px}
+.logbox .e{color:#ff8a7a}
+.logbox .g{color:#7bd88f}
+
+.menu{position:relative}
+.menu .pop{position:absolute;right:0;top:34px;background:#fff;border:1px solid var(--line);border-radius:9px;box-shadow:0 10px 30px rgba(20,30,50,.12);padding:6px;min-width:260px;z-index:8;display:none}
+.menu .pop.show{display:block}
+.menu .pop button{display:block;width:100%;text-align:left;border:0;background:#fff;padding:8px 10px;border-radius:6px;font-size:13px}
+.menu .pop button:hover{background:#f3f5f8}
+.menu .pop button small{display:block;color:var(--dim);font-size:11.5px}
+.menu .pop button:disabled{opacity:.45;cursor:not-allowed;background:#fff}
 </style>
 </head>
 <body>
-<div class="app">
-  <aside>
-    <div class="logo"><div class="mark">飞</div><div><b>飞鸟工具箱</b><span>FLY TOOL BOX · 复刻</span></div></div>
-    <div class="search"><input id="q" placeholder="搜索菜单"></div>
-    <nav id="nav"></nav>
-    <div class="foot" id="foot">未登录</div>
-  </aside>
+<div class="top">
+  <div class="brand"><div class="mk"><svg class="i" viewBox="0 0 24 24"><path d="M12 3l7 3v6c0 4.5-3 7.6-7 9-4-1.4-7-4.5-7-9V6z"/><path d="M9 12l2 2 4-4"/></svg></div>自动申诉工作台</div>
+  <span class="chip" id="cLogin"><span class="dot"></span><span>检查登录中…</span></span>
+  <span class="chip link" id="cShop" title="点一下重新读取店铺信息">店铺：<b id="cShopName" style="font-weight:600">—</b></span>
+  <span class="chip run" id="cRun" style="display:none"></span>
+  <div class="grow"></div>
+  <button class="btn sm" id="btnLogin">登录商家后台</button>
+</div>
 
-  <main>
-    <div class="topbar">
-      <span class="chip" id="cLogin">未登录</span>
-      <span class="chip" id="cProfileChip" style="cursor:pointer" title="点击切换店铺档位(一个档位=一套登录态)"><span style="color:#8a919f">档</span> <b id="cProfile">userdata</b></span>
-      <span class="chip" id="cShop" style="cursor:pointer" title="点击重新读取店铺信息">店铺 <b id="cShopName">未登录</b><span id="cMallId" style="color:#8a919f"></span></span>
-      <span class="chip">版本 <b>复刻 v1.2</b></span>
-      <div class="spacer"></div>
-      <button class="ghost" id="btnSniff">记录接口</button>
-      <button class="ghost" id="btnLogin">登录商家后台</button>
-      <button class="ghost" id="btnLog">运行日志</button>
+<div class="body">
+  <aside>
+    <nav id="nav"></nav>
+    <div class="sep"></div>
+    <div class="shops">
+      <div class="hd">店铺档位<button class="plus" id="btnAddProfile" title="新建一个档位，用来登录另一家店"><svg class="i" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button></div>
+      <div id="shopList"></div>
     </div>
-    <div class="content"><div class="wrap" id="view"></div></div>
+  </aside>
+  <main>
+    <div class="bar warn" id="loginBar"><svg class="i" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 8v5M12 16h.01"/></svg><div class="msg">还没登录商家后台。点右上角「登录商家后台」，在弹出的浏览器里扫码，登录后才能刷新列表。</div></div>
+    <div class="bar run" id="runBar"><div class="spin"></div><div class="msg"><b id="runTitle">正在执行</b><span id="runLast"></span></div><button class="btn sm" id="btnStop">做完这条就停</button></div>
+    <div class="scroll" id="scroll"><div class="page" id="view"></div></div>
   </main>
 </div>
 
-<div id="drawer">
-  <div class="dh"><b>运行日志</b><span class="pill" id="logState">idle</span><div class="spacer" style="flex:1"></div>
-    <button class="ghost" id="btnClearLog" style="height:22px;padding:0 10px;font-size:12px">清空</button>
-    <button class="ghost" id="btnCloseLog" style="height:22px;padding:0 10px;font-size:12px">收起</button>
-  </div>
-  <div id="log"></div>
+<div class="mask" id="dMask"></div>
+<div class="drawer" id="drawer">
+  <div class="hd"><h3 id="dTitle">设置</h3><button class="x" id="dClose" title="关闭"><svg class="i" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
+  <div class="bd" id="dBody"></div>
+  <div class="ft"><button class="btn" id="dCancel">取消</button><button class="btn pri" id="dSave">保存</button></div>
 </div>
-<button class="fab" id="fabLog">日志</button>
+<div class="mask m" id="mMask"></div>
+<div class="modal" id="modal" role="dialog" aria-modal="true"><h3 id="mTitle"></h3><div class="mb" id="mBody"></div><div class="mf" id="mFoot"></div></div>
+<div class="toast" id="toast"></div>
 
 <script>
-var CUR = 'freight', CURSTATE = {appeals: [], evals: []}, BUSY = false, CURSOR = 0;
-
-var DEF_MSG = {
-  goods: '买家申请仅退款未退货，商品已正常发出且物流已签收，货款不应退，请平台核实。{goodsSpec}',
-  freight: '消费者无理由退货，退货运费不应由商家承担，请平台核实。{goodsSpec}'
-};
-
-var MENU = [
-  {id:'punish', title:'解处罚 · 去申诉', ico:'解', items:[
-    {id:'freight', name:'运费申诉', hot:1},
-    {id:'goods',   name:'货款申诉', hot:1},
-    {id:'complaint',name:'负向体验申诉', hot:1},
-    {id:'negative',name:'负向申诉(评价)', hot:1},
-    {id:'reply',   name:'评论自动回复', hot:1},
-    {id:'report',  name:'自动差评举报', hot:1},
-    {id:'helprate',name:'求助率维护'},
-    {id:'seed',    name:'店铺种草'}
-  ]}
-];
-
-var VIEWS = {
-  freight:{ kind:'运费申诉' }, goods:{ kind:'货款申诉' },
-  negative:{ kind:'负向申诉' }, reply:{ kind:'评论自动回复' }, report:{ kind:'自动差评举报' },
-  helprate:{}, seed:{}
-};
-
+/* ================= 基础工具 ================= */
 function $(id){ return document.getElementById(id); }
-function el(tag, cls, txt){ var n=document.createElement(tag); if(cls) n.className=cls; if(txt!=null) n.textContent=txt; return n; }
-function post(url, body){
-  return fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body||{})}).then(function(r){return r.json();});
-}
-var _busyTimer = null, _busyBase = '', _logCursor = 0;
-function setBusy(b, txt){
-  BUSY=b;
-  if(b){ _busyBase = txt || '处理中'; }
-  $('logState').textContent = b ? _busyBase : 'idle';
-  $('logState').className = 'pill' + (b?'':' ok');
-  document.querySelectorAll('.btn').forEach(function(x){ x.disabled=b; });
-  if(_busyTimer){ clearInterval(_busyTimer); _busyTimer = null; }
-  if(!b) return;
-  var t0 = Date.now();
-  _busyTimer = setInterval(function(){
-    // 4 分钟兜底, 防僵尸定时器
-    if(Date.now() - t0 > 240000){ clearInterval(_busyTimer); _busyTimer=null; return; }
-    fetch('/api/log?after=' + _logCursor).then(function(r){ return r.json(); }).then(function(d){
-      var items = d.items || [];
-      if(!items.length) return;
-      if(d.next !== undefined) _logCursor = d.next;
-      var last = String(items[items.length-1].m || '').trim();
-      if(last) $('logState').textContent = _busyBase + ' · ' + last.slice(0, 42);
-    }).catch(function(){});
-  }, 1200);
-}
-
-/* ---------- 菜单 ---------- */
-function renderNav(){
-  var nav = $('nav'); nav.innerHTML='';
-  MENU.forEach(function(g){
-    var gd = el('div','group'); gd.dataset.gid = g.id;
-    var gh = el('div','gh');
-    gh.appendChild(el('div','ico',g.ico));
-    gh.appendChild(el('span',null,g.title));
-    var arw = el('span','arw','▾'); gh.appendChild(arw);
-    gh.onclick = function(){ gd.classList.toggle('closed'); };
-    gd.appendChild(gh);
-    var items = el('div','items');
-    g.items.forEach(function(it){
-      var a = el('a', it.id===CUR?'on':null, it.name);
-      if(it.hot){ var f=el('span','fire','🔥'); a.appendChild(f); }
-      a.dataset.id = it.id;
-      a.onclick = function(){ go(it.id); };
-      items.appendChild(a);
-    });
-    gd.appendChild(items); nav.appendChild(gd);
-  });
-}
-function go(id){
-  CUR = id;
-  document.querySelectorAll('.items a').forEach(function(a){ a.classList.toggle('on', a.dataset.id===id); });
-  render();
-}
-
-/* ---------- 视图 ---------- */
-function banner(title, sub){
-  var b = el('div','banner');
-  var d = el('div'); d.appendChild(el('div','big',title)); d.appendChild(el('div','sub',sub));
-  b.appendChild(d); b.appendChild(el('div','art','✈'));
-  return b;
-}
-function card(title, tip){
-  var c = el('div','card'); var hd = el('div','hd');
-  hd.appendChild(el('h3',null,title)); if(tip) hd.appendChild(el('span','tip',tip));
-  var bd = el('div','bd'); c.appendChild(hd); c.appendChild(bd);
-  return {root:c, body:bd};
-}
-function field(label, input){
-  var d = el('div','f'); d.appendChild(el('label',null,label)); d.appendChild(input); return d;
-}
-function inp(id, val, ph){
-  var i = document.createElement('input'); i.id=id; i.value=val==null?'':val; if(ph) i.placeholder=ph; return i;
-}
-function sel(id, opts, val){
-  var s = document.createElement('select'); s.id=id;
-  opts.forEach(function(o){ var op=document.createElement('option'); op.value=o; op.textContent=o; if(o===val) op.selected=true; s.appendChild(op); });
-  return s;
-}
-function ta(id, val){
-  var t = document.createElement('textarea'); t.id=id; t.rows=3; t.value=val||''; return t;
-}
-function btn(text, cls, fn){ var b = el('button','btn '+(cls||''), text); b.onclick = fn; return b; }
-
-function render(){
-  var v = $('view'); v.innerHTML='';
-  var id = CUR;
-  if(id==='freight'||id==='goods') return renderAppeal(id);
-  if(id==='report') return renderEval('report');
-  if(id==='reply') return renderEval('reply');
-  if(id==='complaint') return renderComplaint();
-  if(id==='negative') return renderNegative();
-  return renderStub(id);
-}
-
-/* --- 申诉(货款/运费) --- */
-function renderAppeal(id){
-  var kind = VIEWS[id].kind;
-  var v = $('view');
-  v.appendChild(banner(kind + ' · 自动申诉', '先刷新列表拿到可申诉订单，勾选后执行；金额 auto 会按售后详情返回的额度拉满'));
-  var c1 = card('使用须知');
-  c1.body.appendChild(el('div','note',
-    '1. 执行时会先点订单行的「售后详情」读取可申诉额度，再点「维权申诉」。\n' +
-    '2. auto = 拉满额度；none = 不填金额；填数字 = 固定金额。\n' +
-    '3. 遇到滑块/风控会停下等你手工过，过完继续即可。'));
-  v.appendChild(c1.root);
-
-  var c2 = card('参数');
-  var form = el('div','form');
-  form.appendChild(field('申诉类型', sel('fKind', ['货款申诉','运费申诉'], kind)));
-  form.appendChild(field('金额策略 auto / none / 数字', inp('fAmount', CURSTATE.amount || 'auto', 'auto')));
-  form.appendChild(field('操作间隔(秒 如 2,4)', inp('fDelay', CURSTATE.delay || '2,4')));
-  form.appendChild(field('最多处理条数', inp('fMax', CURSTATE.max || '5', '0=不限')));
-  form.appendChild(field('申诉原因(页面原文字)', inp('fReason', CURSTATE.reasonGoods || '非以上申诉原因')));
-  var w = el('div','f wide');
-  w.appendChild(el('label',null,'提交话术（多套用 ||| 分隔，每次随机一条；支持 {orderSn} {goodsSpec} {amount}）'));
-  var initMsg = (kind === '运费申诉')
-      ? (CURSTATE.msgFreight || DEF_MSG.freight)
-      : (CURSTATE.msgGoods || DEF_MSG.goods);
-  w.appendChild(ta('fMsg', initMsg));
-  form.appendChild(w);
-  c2.body.appendChild(form);
-  var cImg = card('凭证图片', '原版是截当前页当证据；也可以按订单号用你自己的图');
-  var fi = el('div','form');
-  var selPic = document.createElement('select'); selPic.id='fPicMode';
-  [['auto','auto：截当前售后详情页（原版行为）'],
-   ['folder','folder：按订单号从目录取图，找不到再截图'],
-   ['none','none：不上传']].forEach(function(o){
-     var op=document.createElement('option'); op.value=o[0]; op.textContent=o[1]; selPic.appendChild(op);
-  });
-  selPic.value = CURSTATE.picMode || 'auto';
-  fi.appendChild(field('图片来源', selPic));
-  fi.appendChild(field('图片目录（相对安装目录或绝对路径）', inp('fPicDir', CURSTATE.picDir || 'pics')));
-  fi.appendChild(field('最多张数', inp('fPicMax', CURSTATE.picMax || '3')));
-  cImg.body.appendChild(fi);
-  cImg.body.appendChild(el('div','note','命名规则：文件名里包含订单号即可，例如 240101-001_1.jpg / 240101-001.png；单张不超过 5MB。'));
-  var actI = el('div','actions');
-  actI.appendChild(btn('保存图片设置','', function(){
-    post('/api/save', {pic_mode:$('fPicMode').value, pic_dir:$('fPicDir').value, pic_max:$('fPicMax').value})
-      .then(function(d){ alert(d.ok ? '已保存' : '保存失败'); });
-  }));
-  cImg.body.appendChild(actI);
-  v.appendChild(cImg.root);
-
-  var act = el('div','actions');
-  act.appendChild(btn('刷新可申诉列表','primary', loadAppeals));
-  act.appendChild(btn('① 只定位(不执行)','', function(){
-    var orders = Array.from(document.querySelectorAll('#tbA .pk')).filter(function(c){return c.checked;}).map(function(c){return c.value;});
-    if(orders.length !== 1){ alert('第①步请只勾选一条订单'); return; }
-    setBusy(true,'定位中');
-    post('/api/appeals/prepare', {orderSn: orders[0]}).then(function(d){
-      setBusy(false);
-      if(!d.ok){ alert(d.msg || '定位失败'); return; }
-      alert('已定位（子页签：' + d.tab + '），这一步不会提交任何东西。\n\n' +
-            '行内动作：' + (d.actions||[]).join(' / ') + '\n\n' +
-            '接下来二选一：\n' +
-            '· 直接点「演练」或「执行申诉」——程序会自己试开表单，点不开会等你手点（最多90秒）\n' +
-            '· 或在浏览器里手点「' + ((d.actions||[]).indexOf('发起申诉')>=0 ? '发起申诉' : '维权申诉') + '」，再点「② 手动打开表单后自动填单」');
-    });
-  }));
-  act.appendChild(btn('② 手动打开表单后自动填单','', function(){
-    var orders = Array.from(document.querySelectorAll('#tbA .pk')).filter(function(c){return c.checked;}).map(function(c){return c.value;});
-    if(orders.length !== 1){ alert('第②步请只勾选一条订单'); return; }
-    // 「取消」/Esc 一律当演练, 只有明确点「确定」才真提交
-    var dry = !confirm('要「真跑」吗？\n\n点「确定」= 真跑(填完并提交申诉)\n点「取消」= 只演练(填完不提交)');
-    setBusy(true, dry ? '填单(演练)' : '填单并提交');
-    post('/api/appeals/finish', {orderSn: orders[0], kind: $('fKind').value, amount: $('fAmount').value,
-      delay: $('fDelay').value, dry: dry, reason_goods: $('fReason') ? $('fReason').value : null})
-      .then(function(d){
-        setBusy(false);
-        alert(d.ok ? ('完成：' + d.result + '\n截图见 _tmp 目录') : (d.msg || '失败'));
-      });
-  }));
-  act.appendChild(btn('保存话术','', function(){
-    var k = $('fKind').value, msg = $('fMsg').value.trim();
-    if(!msg){ alert('话术不能为空'); return; }
-    post('/api/save', k==='运费申诉' ? {msg_freight: msg, reason_goods: $('fReason').value}
-                                  : {msg_goods: msg, reason_goods: $('fReason').value})
-      .then(function(d){ alert(d.ok ? '已保存到 设置.ini' : '保存失败'); });
-  }));
-  act.appendChild(btn('演练（不提交）',''  , function(){ runAppeal(true); }));
-  act.appendChild(btn('执行申诉','danger', function(){ runAppeal(false); }));
-  c2.body.appendChild(act);
-  v.appendChild(c2.root);
-
-  var c3 = card('可申诉订单', '点击右上「运行日志」看实时进度');
-  var tb = el('table'); tb.innerHTML = '<thead><tr><th style="width:36px"><input type="checkbox" id="allA"></th><th>订单号</th><th>商品规格</th></tr></thead>';
-  var bd = el('tbody'); bd.id='tbA'; bd.innerHTML = '<tr><td colspan="3" class="empty">点「刷新可申诉列表」</td></tr>';
-  tb.appendChild(bd); c3.body.appendChild(tb); v.appendChild(c3.root);
-  $('allA').onchange = function(){ document.querySelectorAll('#tbA .pk').forEach(function(x){ x.checked=$('allA').checked; }); };
-  $('fKind').onchange = function(){
-    var box = $('fMsg');
-    CURSTATE.draft = CURSTATE.draft || {};
-    CURSTATE.draft[kind] = box.value;
-    var m = CURSTATE.draft[this.value];
-    if(!m){
-      m = (this.value === '运费申诉')
-          ? (CURSTATE.msgFreight || DEF_MSG.freight)
-          : (CURSTATE.msgGoods || DEF_MSG.goods);
-    }
-    box.value = m;
-  };
-  if(CURSTATE.appeals.length) paintAppeals(CURSTATE.appeals);
-}
-
-function paintAppeals(rows){
-  var bd = $('tbA'); if(!bd) return;
-  if(!rows.length){
-    var t = '没有「维权申诉」订单';
-    if(CURSTATE.hidden) t += '（另有 ' + CURSTATE.hidden + ' 条在极速退款等队列，已过滤）';
-    bd.innerHTML = '<tr><td colspan="4" class="empty">' + t + '</td></tr>';
-    return;
+function h(tag, attrs){
+  var n = document.createElement(tag);
+  if(attrs) for(var k in attrs){
+    var v = attrs[k]; if(v == null || v === false) continue;
+    if(k === 'cls') n.className = v;
+    else if(k === 'text') n.textContent = v;
+    else if(k === 'value') n.value = v;
+    else if(k.slice(0,2) === 'on') n[k] = v;
+    else n.setAttribute(k, v === true ? '' : v);
   }
-  bd.innerHTML='';
-  rows.forEach(function(r){
-    var tr = el('tr');
-    var td0 = el('td'); var cb=document.createElement('input'); cb.type='checkbox'; cb.className='pk';
-    cb.value=r.orderSn; cb.setAttribute('data-tab', r.tab || ''); td0.appendChild(cb);
-    tr.appendChild(td0);
-    var a = el('td','mono',r.orderSn); a.title=r.orderSn; tr.appendChild(a);
-    var b = el('td','mono',r.goodsSpec); b.title=r.goodsSpec; tr.appendChild(b);
-    bd.appendChild(tr);
+  for(var i=2;i<arguments.length;i++) add(n, arguments[i]);
+  return n;
+}
+function add(n, c){
+  if(c == null || c === false) return;
+  if(Array.isArray(c)){ c.forEach(function(x){ add(n, x); }); return; }
+  n.appendChild(typeof c === 'string' || typeof c === 'number' ? document.createTextNode(String(c)) : c);
+}
+var ICONS = {
+  money:'<path d="M4 7h16v10H4z"/><circle cx="12" cy="12" r="2.5"/><path d="M7 10v4M17 10v4"/>',
+  alert:'<path d="M12 3l9 16H3z"/><path d="M12 10v4M12 17h.01"/>',
+  star:'<path d="M12 3l2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1L3.2 9.5l6.1-.9z"/>',
+  flag:'<path d="M5 21V4M5 4h11l-2 4 2 4H5"/>',
+  reply:'<path d="M9 14L4 9l5-5"/><path d="M4 9h10a6 6 0 016 6v4"/>',
+  log:'<path d="M5 4h14v16H5z"/><path d="M8 9h8M8 13h8M8 17h5"/>',
+  gear:'<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1"/>',
+  help:'<circle cx="12" cy="12" r="9"/><path d="M9.5 9a2.5 2.5 0 015 .8c0 1.7-2.5 2.2-2.5 3.7M12 17h.01"/>',
+  leaf:'<path d="M5 19c0-8 5-13 14-14-1 9-6 14-14 14z"/><path d="M5 19l7-7"/>',
+  refresh:'<path d="M20 11a8 8 0 10-2.3 5.7"/><path d="M20 4v7h-7"/>',
+  edit:'<path d="M4 20h4L19 9l-4-4L4 16z"/>',
+  more:'<circle cx="5" cy="12" r="1.3"/><circle cx="12" cy="12" r="1.3"/><circle cx="19" cy="12" r="1.3"/>'
+};
+function icon(name){ var s = document.createElementNS('http://www.w3.org/2000/svg','svg'); s.setAttribute('class','i'); s.setAttribute('viewBox','0 0 24 24'); s.innerHTML = ICONS[name] || ''; return s; }
+function post(url, body){
+  return fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body||{})})
+    .then(function(r){ return r.json(); })
+    .catch(function(e){ return {ok:false, msg:'连不上本地服务：' + e}; });
+}
+var _tt = null;
+function toast(msg, ms){
+  var t = $('toast'); t.textContent = msg; t.classList.add('show');
+  clearTimeout(_tt); _tt = setTimeout(function(){ t.classList.remove('show'); }, ms || 2600);
+}
+function val(id){ var n = $(id); return n ? n.value : ''; }
+/* 设置里的数字: 写错会存进 设置.ini, 下次跑或命令行工具直接报错, 所以保存前先挡住 */
+function isWhole(s, min){ return /^\d+$/.test(s) && parseInt(s, 10) >= (min || 0); }
+function normDelay(s){ s = String(s || '').replace(/，/g, ',').replace(/\s/g, ''); return /^\d+(\.\d+)?,\d+(\.\d+)?$/.test(s) ? s : null; }
+var DELAY_TIP = '间隔要写成两个数，例如 2,4';
+function stars(n){ n = parseInt(n, 10); if(!(n >= 1 && n <= 5)) return ''; return '★★★★★'.slice(0, n) + '☆☆☆☆☆'.slice(0, 5 - n); }
+
+/* 弹窗: {title, body, buttons:[{text, cls, value}], cancelValue} -> Promise(value)
+   Esc / 点遮罩 = cancelValue; 默认焦点放在第一个按钮(最安全的那个) */
+function ask(opts){
+  return new Promise(function(resolve){
+    $('mTitle').textContent = opts.title;
+    var mb = $('mBody'); mb.innerHTML = ''; add(mb, opts.body);
+    var mf = $('mFoot'); mf.innerHTML = '';
+    var first = null;
+    function done(v){ $('modal').classList.remove('show'); $('mMask').classList.remove('show'); document.removeEventListener('keydown', onKey); resolve(v); }
+    function onKey(e){ if(e.key === 'Escape'){ e.preventDefault(); done(opts.cancelValue); } }
+    (opts.buttons || []).forEach(function(b){
+      var bt = h('button', {cls:'btn ' + (b.cls || ''), text:b.text, onclick:function(){ done(b.value); }});
+      mf.appendChild(bt); if(!first) first = bt;
+    });
+    $('mMask').onclick = function(){ done(opts.cancelValue); };
+    document.addEventListener('keydown', onKey);
+    $('mMask').classList.add('show'); $('modal').classList.add('show');
+    if(first) first.focus();
   });
 }
+function info(title, lines){
+  return ask({title:title, body:(lines||[]).map(function(x){ return h('p', null, x); }), buttons:[{text:'知道了', cls:'pri', value:true}], cancelValue:true});
+}
+
+/* ================= 状态 ================= */
+var S = {
+  page: 'appeal', state: null, inited: false, busy: false,
+  appealKind: '货款申诉',
+  appeals: null, hidden: 0, complaints: null, evals: null,
+  sel: {appeal:{}, complaint:{}, eval:{}},
+  res: {appeal:{}, complaint:{}, eval:{}},      // 每条最近一次结果
+  dried: {appeal:{}, complaint:{}, eval:{}},    // 本次打开后演练过的
+  last: {},                                      // 各页最近一次运行小结
+  cfg: {}                                        // 各页参数(从 设置.ini 读, 在抽屉里改)
+};
+var DEF = {
+  msgGoods: '买家申请仅退款未退货，商品已正常发出且物流已签收，货款不应退，请平台核实。{goodsSpec}',
+  msgFreight: '消费者无理由退货，退货运费不应由商家承担，请平台核实。{goodsSpec}',
+  cText: '该负向体验与实际情况不符，商家已按平台规则履约，恳请核实撤销。',
+  nText: '该评价内容与事实不符，存在恶意差评倾向，恳请平台核实处理。',
+  rText: '尊敬的拼多多平台，买家恶意发差评要挟，说法不实，望您维护电商秩序删了它哈。',
+  replyText: '亲，感谢您的反馈，已为您安排处理，后续有问题随时联系客服~'
+};
+function initCfg(st){
+  var set = st.settings || {}, a = set['申诉'] || {}, r = set['举报'] || {}, acc = set['账号'] || {};
+  S.appealKind = a.kind === '运费申诉' ? '运费申诉' : '货款申诉';
+  S.cfg = {
+    delay: acc.delay || a.delay || '2,4',
+    amount: a.amount || 'auto', max: a.max || '3', reasonGoods: a.reason_goods || '非以上申诉原因',
+    msgGoods: (a['msg_货款'] || '').trim() || DEF.msgGoods, msgFreight: (a['msg_运费'] || '').trim() || DEF.msgFreight,
+    picMode: a.pic_mode || 'auto', picDir: a.pic_dir == null ? 'pics' : a.pic_dir, picMax: a.pic_max || '3',
+    cPages: a.complain_pages || '3', cReason: a.complain_reason || '', cText: (a.msg_complain || '').trim() || DEF.cText,
+    scores: r.scores == null ? '1,2' : r.scores, days: r.days || '90', pages: r.pages || '3',
+    nReason: r.negative_reason || '利用评价要挟', nText: (r.negative_text || '').trim() || DEF.nText,
+    rType: r.type || '利用评价要挟', rText: (r.msg || '').trim() || DEF.rText,
+    replyText: (r.reply_msg || '').trim() || DEF.replyText,
+    nAction: '举报', nDialog: '举报该评价', rAction: '举报', rDialog: '举报该评价', replyAction: '回复', replyDialog: '回复'
+  };
+}
+
+/* ================= 菜单 ================= */
+var NAV = [
+  {h:'申诉'},
+  {id:'appeal', name:'售后申诉', ico:'money'},
+  {id:'complaint', name:'负向体验申诉', ico:'alert'},
+  {id:'negative', name:'差评申诉', ico:'star'},
+  {h:'评价'},
+  {id:'report', name:'差评举报', ico:'flag'},
+  {id:'reply', name:'评价回复', ico:'reply'},
+  {h:'其他'},
+  {id:'log', name:'运行日志', ico:'log'},
+  {id:'settings', name:'设置', ico:'gear'},
+  {h:'还没接入'},
+  {id:'helprate', name:'求助率维护', ico:'help', off:true},
+  {id:'seed', name:'店铺种草', ico:'leaf', off:true}
+];
+function badge(id){
+  if(id === 'appeal' && S.appeals) return S.appeals.length;
+  if(id === 'complaint' && S.complaints) return S.complaints.length;
+  return 0;
+}
+function renderNav(){
+  var nav = $('nav'); nav.innerHTML = '';
+  NAV.forEach(function(it){
+    if(it.h){ nav.appendChild(h('div', {cls:'nh', text:it.h})); return; }
+    var b = badge(it.id);
+    nav.appendChild(h('div', {cls:'ni' + (S.page === it.id ? ' on' : '') + (it.off ? ' off' : ''), 'data-id':it.id, onclick:function(){ go(it.id); }},
+      icon(it.ico), h('span', {text:it.name}),
+      it.off ? h('span', {cls:'tag', text:'未接入'}) : (b ? h('span', {cls:'bd', text:String(b)}) : null)));
+  });
+}
+function go(id){ S.page = id; renderNav(); render(); $('scroll').scrollTop = 0; }
+
+/* ================= 页面 ================= */
+function render(){
+  var v = $('view'); v.innerHTML = '';
+  var d = document.querySelector('.dock'); if(d) d.remove();
+  DOCK = null;
+  if(!S.inited){ v.appendChild(h('div', {cls:'empty'}, h('b', {text:'正在连接本地服务…'}), '如果一直停在这里，关掉窗口重新打开。')); return; }
+  var p = S.page;
+  if(p === 'appeal') return pageAppeal(v);
+  if(p === 'complaint') return pageComplaint(v);
+  if(p === 'negative' || p === 'report' || p === 'reply') return pageEval(v, p);
+  if(p === 'log') return pageLog(v);
+  if(p === 'settings') return pageSettings(v);
+  return pageStub(v, p);
+}
+function head(title, desc, acts){
+  return h('div', {cls:'ph'}, h('div', null, h('h1', {text:title}), h('div', {cls:'ds', text:desc})), h('div', {cls:'acts'}, acts));
+}
+function stat(n, l){ return h('div', {cls:'stat'}, h('div', {cls:'n', text:String(n)}), h('div', {cls:'l', text:l})); }
+function summary(pairs, onEdit){
+  return h('div', {cls:'card'},
+    h('div', {cls:'hd'}, h('h3', {text:'当前设置'}), h('span', {cls:'tip', text:'演练和提交都按这里的设置来'}),
+      h('div', {cls:'r'}, h('button', {cls:'btn sm', onclick:onEdit}, icon('edit'), '改设置'))),
+    h('div', {cls:'bd'}, h('div', {cls:'sum'}, pairs.map(function(p){ return h('span', null, h('b', {text:p[0]}), p[1]); }))));
+}
+function resultBox(key){
+  var r = S.last[key];
+  var n = h('div', {cls:'result' + (r ? ' show ' + (r.bad ? 'bad' : 'ok') : '')});
+  if(r) add(n, h('div', null, h('div', {cls:'t', text:r.title}), r.detail ? h('div', {cls:'d', text:r.detail}) : null));
+  return n;
+}
+var RES = {ok:['已提交','ok'], dry:['演练通过','blue'], skip:['跳过','warn'], fail:['失败','no'], error:['出错','no'], probe:['不在队列','warn'], limit:['次数到上限','warn']};
+function pillFor(code){ var x = RES[code] || [String(code), '']; return h('span', {cls:'pill ' + x[1], text:x[0]}); }
+function selKeys(k){ return Object.keys(S.sel[k]).filter(function(x){ return S.sel[k][x]; }); }
+function selCount(k){ return selKeys(k).length; }
+
+/* 通用列表 */
+function listCard(o){
+  var k = o.key, rows = o.rows;
+  var body = h('div', {cls:'list'});
+  if(!rows){
+    body.appendChild(h('div', {cls:'empty'}, h('b', {text:'还没拉取列表'}), o.notLoaded));
+  } else if(!rows.length){
+    body.appendChild(h('div', {cls:'empty'}, h('b', {text:'列表是空的'}), o.emptyText));
+  } else {
+    var all = h('input', {type:'checkbox', title:'全选'});
+    all.checked = rows.every(function(r){ return S.sel[k][o.idOf(r)]; });
+    all.onchange = function(){ rows.forEach(function(r){ S.sel[k][o.idOf(r)] = all.checked; }); render(); };
+    body.appendChild(h('div', {cls:'row head'}, all, o.headCells));
+    rows.forEach(function(r){
+      var id = o.idOf(r);
+      var cb = h('input', {type:'checkbox'}); cb.checked = !!S.sel[k][id];
+      cb.onchange = function(){
+        S.sel[k][id] = cb.checked; refreshDock();
+        all.checked = rows.every(function(x){ return S.sel[k][o.idOf(x)]; });
+        var st = $('statSel'); if(st) st.textContent = String(selCount(k));
+      };
+      var res = S.res[k][id];
+      body.appendChild(h('div', {cls:'row'}, cb, o.cells(r), h('div', {cls:'c-st'}, res ? pillFor(res) : (o.status ? o.status(r) : null))));
+    });
+  }
+  return h('div', {cls:'card'},
+    h('div', {cls:'hd'}, h('h3', {text:o.title}), o.tip ? h('span', {cls:'tip', text:o.tip}) : null, h('div', {cls:'r'}, o.extra)),
+    body);
+}
+function selStat(k){ var s = stat(selCount(k), '已选'); s.firstChild.id = 'statSel'; return s; }
+var DOCK = null;
+function dock(o){
+  DOCK = o;
+  document.body.appendChild(h('div', {cls:'dock'},
+    h('div', {cls:'info', id:'dockInfo'}),
+    h('div', {cls:'grow'}),
+    h('button', {cls:'btn', id:'dockDry', onclick:o.onDry}, '演练（不提交）'),
+    h('button', {cls:'btn dng', id:'dockReal', onclick:o.onReal}, o.realText)));
+  refreshDock();
+}
+function refreshDock(){
+  document.querySelectorAll('.need-idle').forEach(function(b){ b.disabled = S.busy; });
+  if(!DOCK || !$('dockInfo')) return;
+  var n = selCount(DOCK.key);
+  var info = $('dockInfo'); info.innerHTML = '';
+  add(info, n ? ['已选 ', h('b', {text:String(n)}), ' ' + DOCK.unit + '。先演练看日志，没问题再提交'] : '先在列表里勾选要处理的' + DOCK.unit);
+  $('dockDry').disabled = S.busy || !n;
+  $('dockReal').disabled = S.busy || !n;
+}
+
+/* ---------- 售后申诉(货款/运费) ---------- */
+function pageAppeal(v){
+  var c = S.cfg, kind = S.appealKind;
+  var seg = h('div', {cls:'seg'}, ['货款申诉','运费申诉'].map(function(x){
+    return h('button', {cls:x === kind ? 'on' : '', text:x, onclick:function(){ if(x === S.appealKind) return; S.appealKind = x; post('/api/save', {kind:x}); render(); }});
+  }));
+  v.appendChild(head('售后申诉', '仅退款、退货运费判给了买家时，在「维权申诉」队列里逐单发起申诉。',
+    [seg, h('button', {cls:'btn pri need-idle', onclick:loadAppeals}, icon('refresh'), '刷新列表')]));
+  var rows = S.appeals;
+  v.appendChild(h('div', {cls:'stats'},
+    stat(rows ? rows.length : '—', '维权申诉里可申诉'),
+    stat(rows ? S.hidden : '—', '其他队列（不处理）'),
+    selStat('appeal'),
+    stat(c.max && c.max !== '0' ? c.max : '不限', '每轮最多处理')));
+  v.appendChild(resultBox('appeal'));
+  var amt = c.amount === 'auto' ? '拉满（页面给的最高额度）' : (c.amount === 'none' ? '不填，留给你手填' : c.amount + ' 元');
+  var msgs = (kind === '运费申诉' ? c.msgFreight : c.msgGoods).split('|||').filter(function(x){ return x.trim(); });
+  v.appendChild(summary([
+    ['类型', kind], ['金额', amt], ['申诉原因', c.reasonGoods], ['话术', msgs.length + ' 套，每次随机一条'],
+    ['凭证图', {auto:'截售后详情页', folder:'按订单号从「' + (c.picDir || 'pics') + '」取图', none:'不上传'}[c.picMode] || c.picMode],
+    ['间隔', c.delay + ' 秒']], editAppeal));
+  var pop = h('div', {cls:'pop'},
+    h('button', {cls:'need-one', onclick:function(){ pop.classList.remove('show'); prepareOne(); }}, '① 只定位这一单', h('small', {text:'在浏览器里打开这单所在位置，不填也不提交'})),
+    h('button', {cls:'need-one', onclick:function(){ pop.classList.remove('show'); finishOne(); }}, '② 我已手动打开表单，帮我填', h('small', {text:'程序自己点不开申诉表单时用这个'})));
+  var more = h('div', {cls:'menu'}, h('button', {cls:'btn sm', title:'只勾一单时可用', onclick:function(e){
+    e.stopPropagation();
+    var one = selCount('appeal') === 1;
+    pop.querySelectorAll('.need-one').forEach(function(b){ b.disabled = !one || S.busy; });
+    pop.classList.toggle('show');
+  }}, icon('more'), '单条处理'), pop);
+  v.appendChild(listCard({
+    key:'appeal', title:'可申诉订单', tip:'只列「维权申诉」队列', rows:rows,
+    idOf:function(r){ return r.orderSn; },
+    headCells:[h('div', {cls:'c-sn', text:'订单号'}), h('div', {cls:'c-txt', text:'商品规格'}), h('div', {cls:'c-st', text:'状态'})],
+    cells:function(r){ return [h('div', {cls:'c-sn', title:r.orderSn, text:r.orderSn}), h('div', {cls:'c-txt', title:r.goodsSpec, text:r.goodsSpec || '—'})]; },
+    status:function(){ return h('span', {cls:'pill', text:'待申诉'}); },
+    notLoaded:'点右上角「刷新列表」，会打开商家后台读取可申诉订单。',
+    emptyText:S.hidden ? ('另有 ' + S.hidden + ' 单在极速退款 / 赔偿 / 换货队列，这里不处理。') : '维权申诉队列里现在没有订单。',
+    extra:more}));
+  dock({key:'appeal', unit:'单', realText:'提交申诉', onDry:function(){ runAppeal(true); }, onReal:function(){ runAppeal(false); }});
+}
+document.addEventListener('click', function(){ document.querySelectorAll('.menu .pop.show').forEach(function(p){ p.classList.remove('show'); }); });
 function loadAppeals(){
-  setBusy(true,'拉取可申诉列表');
+  busy(true, '正在读取可申诉订单');
   post('/api/appeals/list').then(function(d){
-    setBusy(false);
-    if(!d.ok){ alert(d.msg || d.e || '失败'); return; }
-    CURSTATE.hidden = d.hidden || 0;
-    if(!d.rows.length){
-      var extra = CURSTATE.hidden ? ('\n\n另有 ' + CURSTATE.hidden + ' 条在「极速退款/赔偿/换货」队列，本功能不处理（已过滤）') : '';
-      alert('没有可申诉（维权申诉）订单' + extra);
-    }
-    CURSTATE.appeals = d.rows; paintAppeals(d.rows);
+    busy(false);
+    if(!d.ok){ info('没读到列表', [d.msg || '未知错误']); return; }
+    S.appeals = d.rows || []; S.hidden = d.hidden || 0; S.sel.appeal = {}; S.res.appeal = {};
+    toast('读到 ' + S.appeals.length + ' 单' + (S.hidden ? '，另有 ' + S.hidden + ' 单在其他队列' : ''));
+    renderNav(); render();
   });
 }
 function runAppeal(dry){
-  var picked = Array.prototype.slice.call(document.querySelectorAll('#tbA .pk')).filter(function(c){return c.checked;});
-  var orders = picked.map(function(c){return c.value;});
-  if(!orders.length){ alert('先勾选订单'); return; }
-  var bad = picked.filter(function(c){ return c.getAttribute('data-tab') !== '维权申诉'; });
-  if(bad.length){
-    alert('有 ' + bad.length + ' 条不在「维权申诉」队列，货款/运费申诉处理不了：\n' +
-          bad.slice(0,5).map(function(c){return c.value + ' → ' + c.getAttribute('data-tab');}).join('\n') +
-          '\n\n这些单请到对应页面处理，或只勾选维权申诉队列的订单。');
-    return;
-  }
-  if(!dry && !confirm('确认对 ' + orders.length + ' 条订单提交申诉？')) return;
-  setBusy(true, dry?'申诉演练':'执行申诉');
-  var kind = $('fKind').value, msg = $('fMsg').value;
-  post('/api/appeals/run', {orders:orders, kind:kind, amount:$('fAmount').value,
-    max:$('fMax').value, delay:$('fDelay').value, dry:dry,
-    msg_goods: kind==='货款申诉' ? msg : null,
-    msg_freight: kind==='运费申诉' ? msg : null,
-    reason_goods: $('fReason') ? $('fReason').value : null,
-    pic_mode: $('fPicMode') ? $('fPicMode').value : null,
-    pic_dir: $('fPicDir') ? $('fPicDir').value : null,
-    pic_max: $('fPicMax') ? $('fPicMax').value : null})
-    .then(function(d){ setBusy(false); alert(d.ok? ('完成：成功 '+d.done+'，失败 '+d.fail) : (d.msg||'失败')); });
-}
-
-/* --- 评价类：自动差评举报 / 评论自动回复 / 负向申诉 --- */
-var EVAL_DEF = {
-  report: {title:'自动差评举报', action:'举报', dialog:'举报该评价', radio:'利用评价要挟',
-           text:'尊敬的拼多多平台，买家恶意发差评要挟，说法不实，望您维护电商秩序删了它哈。',
-           sub:'在「商品评价」页找到负向评价，点行内「举报」，选类型并填说明后确定'},
-  reply:  {title:'评论自动回复', action:'回复/互动', dialog:'回复', radio:'',
-           text:'亲，感谢您的反馈，已为您安排处理，后续有问题随时联系客服~',
-           sub:'在「商品评价」页对未回复的评价点行内「回复」，填入话术后提交'},
-  appeal: {title:'负向申诉', action:'举报', dialog:'举报该评价', radio:'同行恶意差评',
-           text:'该评价内容与事实不符，存在恶意差评倾向，恳请平台核实处理。',
-           sub:'评价页只有「举报」入口，所以负向申诉走举报通道：选类型「同行恶意差评」+ 申诉话术'}
-};
-
-
-function renderComplaint(){
-  var v = $('view');
-  v.appendChild(banner('负向体验申诉', '客诉/负向体验工单申诉：平台记录的可申诉工单，逐条「我要申诉」→ 选原因 → 填说明 → 提交'));
-  var c0 = card('申诉设置', '原因与话术可改');
-  var f = el('div','form');
-  f.appendChild(field('列表最多翻几页', inp('cPages', CURSTATE.cPages || '3')));
-  f.appendChild(field('申诉原因(留空=选页面第一个)', inp('cReason', CURSTATE.cReason || '')));
-  f.appendChild(field('操作间隔(秒 如 2,4)', inp('cDelay', CURSTATE.delay || '2,4')));
-  var w = el('div','f wide');
-  w.appendChild(el('label',null,'申诉说明'));
-  w.appendChild(ta('cText', CURSTATE.cText || '该负向体验与实际情况不符，商家已按平台规则履约，恳请核实撤销。'));
-  f.appendChild(w);
-  c0.body.appendChild(f);
-  var act = el('div','actions');
-  act.appendChild(btn('刷新客诉工单','primary', loadComplaints));
-  act.appendChild(btn('保存设置','', function(){
-    post('/api/save', {c_reason: $('cReason').value, c_text: $('cText').value}).then(function(d){
-      alert(d.ok ? '已保存' : '保存失败');
+  var picked = selKeys('appeal'); if(!picked.length) return;
+  var c = S.cfg, kind = S.appealKind, cap = parseInt(c.max, 10) || 0;
+  // 按列表顺序取, 超过「每轮最多」的这次不发给后台
+  var orders = (S.appeals || []).map(function(r){ return r.orderSn; }).filter(function(x){ return S.sel.appeal[x]; });
+  if(cap && orders.length > cap) orders = orders.slice(0, cap);
+  var go_ = function(){
+    busy(true, dry ? '正在演练' + kind : '正在提交' + kind);
+    post('/api/appeals/run', {orders:orders, kind:kind, amount:c.amount, max:c.max, delay:c.delay, dry:dry,
+      msg_goods: kind === '货款申诉' ? c.msgGoods : null, msg_freight: kind === '运费申诉' ? c.msgFreight : null,
+      reason_goods:c.reasonGoods, pic_mode:c.picMode, pic_dir:c.picDir, pic_max:c.picMax}).then(function(d){
+      busy(false); afterRun('appeal', 'appeal', d, dry, orders, kind);
     });
-  }));
-  act.appendChild(btn('演练（不提交）','', function(){ runComplaint(true); }));
-  act.appendChild(btn('提交申诉','danger', function(){ runComplaint(false); }));
-  c0.body.appendChild(act);
-  v.appendChild(c0.root);
-
-  var c1 = card('负向体验工单');
-  var tb = el('table');
-  tb.innerHTML = '<thead><tr><th style="width:36px"><input type="checkbox" id="allC"></th><th>工单号</th><th>订单号</th><th>商品</th></tr></thead>';
-  var bd = el('tbody'); bd.id='tbC';
-  bd.innerHTML = '<tr><td colspan="4" class="empty">点「刷新客诉工单」</td></tr>';
-  tb.appendChild(bd); c1.body.appendChild(tb); v.appendChild(c1.root);
-  $('allC').onchange = function(){ document.querySelectorAll('#tbC .pk').forEach(function(x){ x.checked=$('allC').checked; }); };
-  if(CURSTATE.complaints && CURSTATE.complaints.length) paintComplaints(CURSTATE.complaints);
+  };
+  if(dry) return go_();
+  confirmReal({key:'appeal', what:kind, ids:orders, picked:picked.length, unit:'单', verb:'提交',
+    lines:['金额：' + (c.amount === 'auto' ? '拉满' : c.amount === 'none' ? '不填' : c.amount + ' 元') + '；申诉原因：' + c.reasonGoods]}).then(function(ok){ if(ok) go_(); });
 }
-
-function paintComplaints(rows){
-  var bd = $('tbC'); if(!bd) return;
-  if(!rows.length){ bd.innerHTML='<tr><td colspan="4" class="empty">没有客诉工单</td></tr>'; return; }
-  bd.innerHTML='';
-  rows.forEach(function(r){
-    var tr = el('tr');
-    var td0 = el('td'); var cb=document.createElement('input'); cb.type='checkbox'; cb.className='pk'; cb.value=r.ticketSn; td0.appendChild(cb);
-    tr.appendChild(td0);
-    var a=el('td','mono',r.ticketSn); tr.appendChild(a);
-    var b=el('td','mono',r.orderSn); tr.appendChild(b);
-    var c=el('td','mono',r.goodsName); c.title=r.goodsName; tr.appendChild(c);
-    bd.appendChild(tr);
+function prepareOne(){
+  var o = selKeys('appeal'); if(o.length !== 1) return;
+  busy(true, '正在定位订单');
+  post('/api/appeals/prepare', {orderSn:o[0]}).then(function(d){
+    busy(false);
+    if(!d.ok){ info('没定位到', [d.msg || '未知错误']); return; }
+    info('已在浏览器里定位到这单', ['所在队列：' + d.tab + '；这一单能做的操作：' + ((d.actions || []).join('、') || '无') + '。',
+      '这一步没有填写也没有提交任何东西。接下来可以直接点「演练」，或者在浏览器里手动点开申诉表单，再用「单条处理 → ②」让我来填。']);
+  });
+}
+function finishOne(){
+  var o = selKeys('appeal'); if(o.length !== 1) return;
+  ask({title:'帮你填这一单的申诉表单', cancelValue:null, body:[
+      h('p', null, '订单 ', h('b', {text:o[0]})),
+      h('p', {text:'请先确认浏览器里已经打开了这单的申诉表单。填完后是停在那里给你看，还是直接提交？'}),
+      h('div', {cls:'warnline', text:'「填完并提交」会真的在拼多多后台提交，提交后不能撤回。'})],
+    buttons:[{text:'取消', value:null}, {text:'只填不提交', cls:'pri', value:'dry'}, {text:'填完并提交', cls:'dng', value:'real'}]
+  }).then(function(choice){
+    if(!choice) return;
+    var dry = choice === 'dry', c = S.cfg;
+    busy(true, dry ? '正在填单（不提交）' : '正在填单并提交');
+    post('/api/appeals/finish', {orderSn:o[0], kind:S.appealKind, amount:c.amount, delay:c.delay, dry:dry, reason_goods:c.reasonGoods}).then(function(d){
+      busy(false);
+      if(!d.ok){ info('填单没成功', [d.msg || '未知错误']); return; }
+      S.res.appeal[o[0]] = d.result; if(dry && d.result === 'dry') S.dried.appeal[o[0]] = 1;
+      S.last.appeal = {title:(dry ? '填单完成，没有提交：' : '填单并提交：') + o[0] + ' → ' + pillFor(d.result).textContent,
+        detail:'截图在安装目录的 _tmp 文件夹里。', bad:!(d.result === 'ok' || d.result === 'dry')};
+      render();
+    });
+  });
+}
+function editAppeal(){
+  var c = S.cfg, kind = S.appealKind;
+  var amtMode = (c.amount === 'auto' || c.amount === 'none') ? c.amount : 'fixed';
+  var amtInp = h('input', {type:'text', id:'xAmt', value:amtMode === 'fixed' ? c.amount : '', placeholder:'元，例如 12.5'});
+  amtInp.style.display = amtMode === 'fixed' ? '' : 'none';
+  var amtSel = sel('xAmtMode', [['auto','拉满'],['none','不填'],['fixed','固定金额']], amtMode);
+  amtSel.onchange = function(){ amtInp.style.display = amtSel.value === 'fixed' ? '' : 'none'; };
+  openDrawer(kind + '设置', [
+    h('div', {cls:'sec', text:'申诉内容'}),
+    h('div', {cls:'grid'},
+      fld('金额', h('div', {cls:'inl'}, amtSel, amtInp), '拉满 = 按售后详情页给的最高额度；不填 = 留给你在浏览器里手填'),
+      fld('申诉原因（页面上的原文）', h('input', {type:'text', id:'xReason', value:c.reasonGoods})),
+      fld((kind === '运费申诉' ? '运费' : '货款') + '申诉话术', h('textarea', {id:'xMsg', rows:5, value:kind === '运费申诉' ? c.msgFreight : c.msgGoods}),
+        '多套话术用 ||| 隔开，每次随机挑一条。可用 {orderSn} 订单号、{goodsSpec} 商品规格、{amount} 金额', true)),
+    h('div', {cls:'sec', text:'凭证图片'}),
+    h('div', {cls:'grid'},
+      fld('图片来源', sel('xPic', [['auto','截售后详情页（默认）'],['folder','按订单号从文件夹取图，找不到再截图'],['none','不上传']], c.picMode), null, true),
+      fld('图片文件夹', h('input', {type:'text', id:'xPicDir', value:c.picDir}), '文件名里带订单号就行，例如 240101-001_1.jpg'),
+      fld('最多几张', h('input', {type:'text', id:'xPicMax', value:c.picMax}), '单张不超过 5MB')),
+    h('div', {cls:'sec', text:'节奏'}),
+    h('div', {cls:'grid'},
+      fld('每轮最多处理几单', h('input', {type:'text', id:'xMax', value:c.max}), '0 = 不限。勾得再多，一轮也只做这么多'),
+      fld('每单间隔（秒）', h('input', {type:'text', id:'xDelay', value:c.delay}), '例如 2,4 = 每单之间随机等 2~4 秒'))
+  ], function(){
+    var m = val('xAmtMode'), amount = m === 'fixed' ? val('xAmt').trim() : m;
+    if(m === 'fixed' && !(/^\d+(\.\d{1,2})?$/.test(amount) && parseFloat(amount) > 0)){ toast('固定金额要填一个大于 0 的数，例如 12.5'); return false; }
+    var mx = val('xMax').trim() || '0', pm = val('xPicMax').trim() || '3', dly = normDelay(val('xDelay').trim() || '2,4');
+    if(!isWhole(mx)){ toast('每轮最多处理几单要填整数，0 = 不限'); return false; }
+    if(!isWhole(pm)){ toast('图片最多几张要填整数'); return false; }
+    if(!dly){ toast(DELAY_TIP); return false; }
+    var msg = val('xMsg').trim(); if(!msg){ toast('话术不能为空'); return false; }
+    c.amount = amount; c.reasonGoods = val('xReason').trim() || '非以上申诉原因';
+    if(kind === '运费申诉') c.msgFreight = msg; else c.msgGoods = msg;
+    c.picMode = val('xPic'); c.picDir = val('xPicDir').trim(); c.picMax = pm;
+    c.max = mx; c.delay = dly;
+    var p = {amount:c.amount, reason_goods:c.reasonGoods, pic_mode:c.picMode, pic_dir:c.picDir, pic_max:c.picMax, max:c.max, delay:c.delay};
+    if(kind === '运费申诉') p.msg_freight = msg; else p.msg_goods = msg;
+    return post('/api/save', p);
   });
 }
 
+/* ---------- 负向体验申诉 ---------- */
+function pageComplaint(v){
+  var c = S.cfg, rows = S.complaints;
+  v.appendChild(head('负向体验申诉', '平台记了负向体验的客诉工单，逐条「我要申诉」→ 选原因 → 填说明 → 提交。',
+    [h('button', {cls:'btn pri need-idle', onclick:loadComplaints}, icon('refresh'), '刷新工单')]));
+  v.appendChild(h('div', {cls:'stats'}, stat(rows ? rows.length : '—', '可申诉工单'), selStat('complaint')));
+  v.appendChild(resultBox('complaint'));
+  v.appendChild(summary([['申诉原因', c.cReason || '选页面上第一个'], ['说明', c.cText.length > 34 ? c.cText.slice(0, 34) + '…' : c.cText], ['列表翻页', '最多 ' + c.cPages + ' 页'], ['间隔', c.delay + ' 秒']], editComplaint));
+  v.appendChild(listCard({
+    key:'complaint', title:'客诉工单', rows:rows,
+    idOf:function(r){ return r.ticketSn; },
+    headCells:[h('div', {cls:'c-sn', text:'工单号'}), h('div', {cls:'c-sn2', text:'订单号'}), h('div', {cls:'c-txt', text:'商品'}), h('div', {cls:'c-st', text:'状态'})],
+    cells:function(r){ return [h('div', {cls:'c-sn', title:r.ticketSn, text:r.ticketSn}), h('div', {cls:'c-sn2', title:r.orderSn, text:r.orderSn || '—'}), h('div', {cls:'c-txt', title:r.goodsName, text:r.goodsName || '—'})]; },
+    status:function(){ return h('span', {cls:'pill', text:'待申诉'}); },
+    notLoaded:'点右上角「刷新工单」读取可申诉的客诉工单。', emptyText:'现在没有可申诉的负向体验工单。'}));
+  dock({key:'complaint', unit:'条', realText:'提交申诉', onDry:function(){ runComplaint(true); }, onReal:function(){ runComplaint(false); }});
+}
 function loadComplaints(){
-  setBusy(true,'拉取客诉工单');
-  post('/api/complaints/list', {pages: $('cPages') ? $('cPages').value : 3}).then(function(d){
-    setBusy(false);
-    if(!d.ok){ alert(d.msg || '失败'); return; }
-    CURSTATE.complaints = d.rows;
-    paintComplaints(d.rows);
-    if(!d.rows.length) alert('没有可申诉的负向体验工单（total=0）');
+  busy(true, '正在读取客诉工单');
+  post('/api/complaints/list', {pages:S.cfg.cPages}).then(function(d){
+    busy(false);
+    if(!d.ok){ info('没读到工单', [d.msg || '未知错误']); return; }
+    S.complaints = d.rows || []; S.sel.complaint = {}; S.res.complaint = {};
+    toast('读到 ' + S.complaints.length + ' 条工单'); renderNav(); render();
   });
 }
-
 function runComplaint(dry){
-  var tks = Array.from(document.querySelectorAll('#tbC .pk')).filter(function(c){return c.checked;}).map(function(c){return c.value;});
-  if(!tks.length){ alert('先勾选工单'); return; }
-  if(!dry && !confirm('确认对 ' + tks.length + ' 条工单提交申诉？')) return;
-  setBusy(true, dry ? '申诉演练' : '提交申诉');
-  post('/api/complaints/run', {tickets:tks, dry:dry, reason:$('cReason').value,
-    text:$('cText').value, delay:$('cDelay').value})
-    .then(function(d){
-      setBusy(false);
-      if(!d.ok){ alert(d.msg || '失败'); return; }
-      var names = {ok:'成功', dry:'演练完成', skip:'跳过', fail:'失败', error:'出错'};
-      var lines = (d.results||[]).map(function(r){
-        return '· ' + r.sn + '  →  ' + (names[r.result]||r.result) + (r.msg ? ('  (' + r.msg.slice(0,40) + ')') : '');
-      });
-      alert('本次目标 ' + (d.results||[]).length + ' 条\n'
-        + '成功 ' + d.done + '，失败 ' + d.fail + '，跳过 ' + d.skip + '\n\n'
-        + lines.join('\n'));
+  var tks = selKeys('complaint'); if(!tks.length) return;
+  var c = S.cfg;
+  var go_ = function(){
+    busy(true, dry ? '正在演练负向体验申诉' : '正在提交负向体验申诉');
+    post('/api/complaints/run', {tickets:tks, dry:dry, reason:c.cReason, text:c.cText, delay:c.delay}).then(function(d){
+      busy(false); afterRun('complaint', 'complaint', d, dry, tks, '负向体验申诉');
     });
+  };
+  if(dry) return go_();
+  confirmReal({key:'complaint', what:'负向体验申诉', ids:tks, unit:'条', verb:'提交',
+    lines:['原因：' + (c.cReason || '页面第一个') + '；说明：' + c.cText.slice(0, 40)]}).then(function(ok){ if(ok) go_(); });
 }
-
-function renderNegative(){
-  var v = $('view');
-  CURSTATE.evalMode = 'appeal';
-  v.appendChild(banner('负向申诉', '对 1-2 星差评发起申诉（平台评价页只有「举报」入口，本页自动走举报-恶意差评通道）'));
-
-  var c0 = card('申诉设置', '理由与话术都可以改');
-  var f = el('div','form');
-  var selR = document.createElement('select'); selR.id='nReason';
-  [['利用评价要挟','利用评价要挟（平台默认有此选项）'],
-   ['同行恶意差评','同行恶意差评'],
-   ['内容不实','内容不实']].forEach(function(o){
-    var op=document.createElement('option'); op.value=o[0]; op.textContent=o[1]; selR.appendChild(op);
+function editComplaint(){
+  var c = S.cfg;
+  openDrawer('负向体验申诉设置', [h('div', {cls:'grid'},
+    fld('申诉原因', h('input', {type:'text', id:'xCR', value:c.cReason, placeholder:'留空 = 选页面上第一个原因'}), '要和页面上的选项文字一致', true),
+    fld('申诉说明', h('textarea', {id:'xCT', rows:5, value:c.cText}), null, true),
+    fld('列表最多翻几页', h('input', {type:'text', id:'xCP', value:c.cPages})),
+    fld('每条间隔（秒）', h('input', {type:'text', id:'xCD', value:c.delay}), '例如 2,4'))], function(){
+    var t = val('xCT').trim(); if(!t){ toast('说明不能为空'); return false; }
+    var cp = val('xCP').trim() || '3', dly = normDelay(val('xCD').trim() || '2,4');
+    if(!isWhole(cp, 1)){ toast('翻几页要填大于 0 的整数'); return false; }
+    if(!dly){ toast(DELAY_TIP); return false; }
+    c.cReason = val('xCR').trim(); c.cText = t; c.cPages = cp; c.delay = dly;
+    return post('/api/save', {c_reason:c.cReason, c_text:c.cText, c_pages:c.cPages, delay:c.delay});
   });
-  selR.value = CURSTATE.nReason || '利用评价要挟';
-  f.appendChild(field('申诉理由', selR));
-  f.appendChild(field('只看描述分(1-5, 逗号分隔)', inp('nScores', CURSTATE.scores || '1,2')));
-  f.appendChild(field('列表最多翻几页', inp('nPages', CURSTATE.pages || '3')));
-  f.appendChild(field('评价时间(天)', inp('nDays', CURSTATE.days || '90')));
-  f.appendChild(field('操作间隔(秒 如 2,4)', inp('nDelay', CURSTATE.delay || '2,4')));
-  var w = el('div','f wide');
-  w.appendChild(el('label',null,'申诉说明（多套用 ||| 分隔，每次随机一条；支持 {orderSn} {goodsSpec}）'));
-  w.appendChild(ta('nText', CURSTATE.nText || '该评价内容与事实不符，存在恶意差评倾向，恳请平台核实处理。'));
-  f.appendChild(w);
-  c0.body.appendChild(f);
-
-  var adv = document.createElement('details');
-  adv.style.marginTop = '10px';
-  var sm = document.createElement('summary');
-  sm.textContent = '高级（页面改版时才需要动）';
-  sm.style.cssText = 'cursor:pointer;color:#8a919f;font-size:12.5px';
-  adv.appendChild(sm);
-  var af = el('div','form');
-  af.style.marginTop = '10px';
-  af.appendChild(field('行内按钮文案', inp('nAction', CURSTATE.nAction || '举报')));
-  af.appendChild(field('弹窗标题关键字', inp('nDialog', CURSTATE.nDialog || '举报该评价')));
-  adv.appendChild(af);
-  c0.body.appendChild(adv);
-
-  var act = el('div','actions');
-  act.appendChild(btn('刷新负向评价','primary', loadEvals));
-  act.appendChild(btn('保存设置','', function(){
-    post('/api/save', {n_reason: $('nReason').value, n_text: $('nText').value}).then(function(d){
-      alert(d.ok ? '已保存到 设置.ini' : '保存失败');
-    });
-  }));
-  act.appendChild(btn('演练（不提交）','', function(){ runNegative(true); }));
-  act.appendChild(btn('提交申诉','danger', function(){ runNegative(false); }));
-  c0.body.appendChild(act);
-  v.appendChild(c0.root);
-
-  var c1 = card('负向评价（待申诉）');
-  var tb = el('table');
-  tb.innerHTML = '<thead><tr><th style="width:36px"><input type="checkbox" id="allE"></th><th>订单号</th><th style="width:70px">描述分</th><th>商品</th><th>状态</th></tr></thead>';
-  var bd = el('tbody'); bd.id='tbE';
-  bd.innerHTML = '<tr><td colspan="5" class="empty">点「刷新负向评价」</td></tr>';
-  tb.appendChild(bd); c1.body.appendChild(tb); v.appendChild(c1.root);
-  $('allE').onchange = function(){ document.querySelectorAll('#tbE .pk').forEach(function(x){ x.checked=$('allE').checked; }); };
-  if(CURSTATE.evals.length) paintEvals(CURSTATE.evals, 'appeal');
 }
 
-function runNegative(dry){
-  var orders = Array.from(document.querySelectorAll('#tbE .pk')).filter(function(c){return c.checked;}).map(function(c){return c.value;});
-  if(!orders.length){ alert('先勾选评价'); return; }
-  if(!dry && !confirm('确认对 ' + orders.length + ' 条评价提交申诉？')) return;
-  setBusy(true, dry ? '申诉演练' : '提交申诉');
-  post('/api/eval/run', {mode:'appeal', orders:orders, dry:dry,
-    scores:$('nScores') ? $('nScores').value : null, days:$('nDays') ? $('nDays').value : null,
-    action:$('nAction').value, dialog:$('nDialog').value,
-    radio:$('nReason').value, text:$('nText').value, delay:$('nDelay').value})
-    .then(function(d){ setBusy(false);
-      alert(d.ok ? ('完成：成功 '+d.done+'，失败 '+d.fail+'，跳过 '+d.skip) : (d.msg||'失败')); });
+/* ---------- 评价三页: 差评申诉 / 差评举报 / 评价回复 ---------- */
+var EV = {
+  negative:{mode:'appeal', title:'差评申诉', desc:'对 1~2 星差评申诉。评价页只有「举报」入口，所以走举报里的恶意差评通道。', real:'提交申诉', verb:'提交', what:'差评申诉',
+    st:function(){ return h('span', {cls:'pill', text:'待申诉'}); }},
+  report:{mode:'report', title:'差评举报', desc:'在商品评价页对差评点「举报」，选类型、填说明后提交。', real:'提交举报', verb:'举报', what:'差评举报',
+    st:function(r){ return h('span', {cls:'pill', text:r.reported ? '已举报' : '待举报'}); }},
+  reply:{mode:'reply', title:'评价回复', desc:'对还没回复的评价点「回复」，填入话术后提交。回复买家和其他顾客都能看到。', real:'提交回复', verb:'回复', what:'评价回复',
+    st:function(r){ return h('span', {cls:'pill', text:r.replied ? '已回复' : '待回复'}); }}
+};
+function evOpts(p){
+  var c = S.cfg;
+  if(p === 'negative') return {action:c.nAction, dialog:c.nDialog, radio:c.nReason, text:c.nText};
+  if(p === 'report') return {action:c.rAction, dialog:c.rDialog, radio:c.rType, text:c.rText};
+  return {action:c.replyAction, dialog:c.replyDialog, radio:'', text:c.replyText};
 }
-
-function renderEval(mode){
-  var def = EVAL_DEF[mode], v = $('view');
-  CURSTATE.evalMode = mode;
-  v.appendChild(banner(def.title, def.sub));
-  var c0 = card('操作参数', '页面改版时可在这里改按钮文案，不用改代码');
-  var f = el('div','form');
-  f.appendChild(field('行内按钮文案', inp('eAction', def.action)));
-  f.appendChild(field('弹窗标题关键字', inp('eDialog', def.dialog)));
-  f.appendChild(field('单选/类型文案（留空跳过）', inp('eRadio', def.radio)));
-  f.appendChild(field('操作间隔(秒 如 2,4)', inp('eDelay', CURSTATE.delay || '2,4')));
-  f.appendChild(field('列表最多翻几页', inp('ePages', CURSTATE.pages || '5')));
-  f.appendChild(field('只看描述分(1-5, 逗号分隔, 空=全部)', inp('eScores', CURSTATE.scores || '1,2')));
-  f.appendChild(field('评价时间(天, 空=不限)', inp('eDays', CURSTATE.days || '90')));
-  var w = el('div','f wide'); w.appendChild(el('label',null,'提交话术'));
-  w.appendChild(ta('eText', def.text)); f.appendChild(w);
-  c0.body.appendChild(f);
-  var act = el('div','actions');
-  act.appendChild(btn('刷新评价列表','primary', loadEvals));
-  act.appendChild(btn('演练（不提交）','', function(){ runEval(mode, true); }));
-  act.appendChild(btn(def.title,'danger', function(){ runEval(mode, false); }));
-  c0.body.appendChild(act);
-  v.appendChild(c0.root);
-
-  var c1 = card(mode === 'report' ? '差评列表' : (mode === 'reply' ? '待回复评价' : '负向评价（待申诉）'));
-  var tb = el('table'); tb.innerHTML='<thead><tr><th style="width:36px"><input type="checkbox" id="allE"></th><th>订单号</th><th style="width:70px">描述分</th><th>商品</th><th>状态</th></tr></thead>';
-  var bd = el('tbody'); bd.id='tbE'; bd.innerHTML='<tr><td colspan="4" class="empty">点「刷新评价列表」</td></tr>';
-  tb.appendChild(bd); c1.body.appendChild(tb); v.appendChild(c1.root);
-  $('allE').onchange = function(){ document.querySelectorAll('#tbE .pk').forEach(function(x){ x.checked=$('allE').checked; }); };
-  if(CURSTATE.evals.length) paintEvals(CURSTATE.evals, mode);
-}
-function paintEvals(rows, mode){
-  var bd = $('tbE'); if(!bd) return;
-  if(!rows.length){ bd.innerHTML='<tr><td colspan="5" class="empty">没有评价数据</td></tr>'; return; }
-  bd.innerHTML='';
-  rows.forEach(function(r){
-    var tr = el('tr');
-    var td0=el('td'); var cb=document.createElement('input'); cb.type='checkbox'; cb.className='pk'; cb.value=r.orderSn; td0.appendChild(cb);
-    tr.appendChild(td0);
-    var a=el('td','mono',r.orderSn); a.title=r.orderSn; tr.appendChild(a);
-    var sc=el('td',null, r.descScore == null ? '' : String(r.descScore)); tr.appendChild(sc);
-    var b=el('td','mono',r.goodsName); b.title=r.goodsName; tr.appendChild(b);
-    var s=el('td');
-    var label, cls = '';
-    if(mode === 'report'){ label = r.reported ? '已举报' : '待处理'; cls = r.reported ? ' no' : ''; }
-    else if(mode === 'reply'){ label = r.replied ? '已回复' : '待回复'; cls = r.replied ? ' no' : ''; }
-    else { label = '待申诉'; }
-    var p = el('span','pill' + cls, label); s.appendChild(p); tr.appendChild(s);
-    bd.appendChild(tr);
-  });
+function pageEval(v, p){
+  var e = EV[p], c = S.cfg, rows = S.evals, o = evOpts(p);
+  v.appendChild(head(e.title, e.desc, [h('button', {cls:'btn pri need-idle', onclick:loadEvals}, icon('refresh'), '刷新评价')]));
+  var low = rows ? rows.filter(function(r){ return parseInt(r.descScore, 10) <= 2; }).length : '—';
+  var todo = rows ? rows.filter(function(r){ return p === 'report' ? !r.reported : p === 'reply' ? !r.replied : true; }).length : '—';
+  v.appendChild(h('div', {cls:'stats'}, stat(rows ? rows.length : '—', '列表里的评价'), stat(low, '1~2 星'),
+    stat(todo, p === 'reply' ? '还没回复' : p === 'report' ? '还没举报' : '待申诉'), selStat('eval')));
+  v.appendChild(resultBox(p));
+  var pairs = [['筛选', (c.scores ? c.scores.split(',').join('、') + ' 星' : '全部星级') + '，近 ' + (c.days || '不限') + ' 天，最多 ' + c.pages + ' 页']];
+  if(o.radio) pairs.push(['理由', o.radio]);
+  pairs.push([p === 'reply' ? '回复' : '说明', o.text.length > 30 ? o.text.slice(0, 30) + '…' : o.text]);
+  pairs.push(['间隔', c.delay + ' 秒']);
+  v.appendChild(summary(pairs, function(){ editEval(p); }));
+  v.appendChild(listCard({
+    key:'eval', title:'评价列表', tip:'差评申诉、差评举报、评价回复三页共用这份列表', rows:rows,
+    idOf:function(r){ return r.orderSn; },
+    headCells:[h('div', {cls:'c-sn', text:'订单号'}), h('div', {cls:'c-star', text:'描述分'}), h('div', {cls:'c-txt', text:'商品 / 评价内容'}), h('div', {cls:'c-st', text:'状态'})],
+    cells:function(r){ return [h('div', {cls:'c-sn', title:r.orderSn, text:r.orderSn}), h('div', {cls:'c-star', text:stars(r.descScore)}),
+      h('div', {cls:'c-txt', title:(r.goodsName || '') + '\n' + (r.comment || '')}, r.goodsName || '—', h('span', {cls:'sub', text:r.comment || '（没写文字）'}))]; },
+    status:e.st, notLoaded:'点右上角「刷新评价」，按当前设置的星级和天数读取评价。', emptyText:'按当前筛选没有评价。'}));
+  dock({key:'eval', unit:'条', realText:e.real, onDry:function(){ runEval(p, true); }, onReal:function(){ runEval(p, false); }});
 }
 function loadEvals(){
-  setBusy(true,'拉取评价列表');
-  post('/api/reviews/list', {pages: $('ePages') ? $('ePages').value : 5,
-    scores: $('eScores') ? $('eScores').value : '',
-    days: $('eDays') ? $('eDays').value : ''}).then(function(d){
-    setBusy(false);
-    if(!d.ok){ alert(d.msg||'失败'); return; }
-    CURSTATE.evals = d.rows; paintEvals(d.rows, CURSTATE.evalMode);
+  var c = S.cfg;
+  busy(true, '正在读取评价');
+  post('/api/reviews/list', {pages:c.pages, scores:c.scores, days:c.days}).then(function(d){
+    busy(false);
+    if(!d.ok){ info('没读到评价', [d.msg || '未知错误']); return; }
+    S.evals = d.rows || []; S.sel.eval = {}; S.res.eval = {};
+    toast('读到 ' + S.evals.length + ' 条评价'); renderNav(); render();
   });
 }
-function runEval(mode, dry){
-  var orders = Array.prototype.slice.call(document.querySelectorAll('#tbE .pk')).filter(function(c){return c.checked;}).map(function(c){return c.value;});
-  if(!orders.length){ alert('先勾选评价'); return; }
-  if(!dry && !confirm('确认处理 ' + orders.length + ' 条评价？')) return;
-  setBusy(true, dry?'演练':'执行中');
-  post('/api/eval/run', {mode:mode, orders:orders, dry:dry,
-    scores:$('eScores') ? $('eScores').value : null, days:$('eDays') ? $('eDays').value : null,
-    action:$('eAction').value, dialog:$('eDialog').value,
-    radio:$('eRadio').value, text:$('eText').value, delay:$('eDelay').value})
-    .then(function(d){ setBusy(false); alert(d.ok? ('完成：成功 '+d.done+'，失败 '+d.fail+'，跳过 '+d.skip) : (d.msg||'失败')); });
+function runEval(p, dry){
+  var e = EV[p], ids = selKeys('eval'); if(!ids.length) return;
+  var c = S.cfg, o = evOpts(p);
+  if(p !== 'reply'){
+    var high = (S.evals || []).filter(function(r){ return ids.indexOf(r.orderSn) >= 0 && !(parseInt(r.descScore, 10) <= 2); });
+    if(high.length){ info('勾选里有不是差评的', ['有 ' + high.length + ' 条不是 1~2 星（例如 ' + high[0].orderSn + '）。对好评' + e.verb + '容易被平台判成恶意操作，先把它们取消勾选。']); return; }
+  }
+  var go_ = function(){
+    busy(true, (dry ? '正在演练' : '正在') + e.what);
+    post('/api/eval/run', {mode:e.mode, orders:ids, dry:dry, scores:c.scores, days:c.days, pages:c.pages,
+      action:o.action, dialog:o.dialog, radio:o.radio, text:o.text, delay:c.delay}).then(function(d){
+      busy(false); afterRun(p, 'eval', d, dry, ids, e.what);
+    });
+  };
+  if(dry) return go_();
+  confirmReal({key:'eval', what:e.what, ids:ids, unit:'条', verb:e.verb,
+    lines:[(o.radio ? '理由：' + o.radio + '；' : '') + (p === 'reply' ? '回复：' : '说明：') + o.text.slice(0, 40)]}).then(function(ok){ if(ok) go_(); });
+}
+function editEval(p){
+  var c = S.cfg, o = evOpts(p), g = h('div', {cls:'grid'});
+  if(p === 'negative') g.appendChild(fld('申诉理由', sel('xRadio', [['利用评价要挟','利用评价要挟'],['同行恶意差评','同行恶意差评'],['内容不实','内容不实']], o.radio), '要和举报弹窗里的选项文字一致', true));
+  if(p === 'report') g.appendChild(fld('举报类型', h('input', {type:'text', id:'xRadio', value:o.radio}), '要和举报弹窗里的选项文字完全一致，例如 利用评价要挟', true));
+  g.appendChild(fld(p === 'reply' ? '回复话术' : '说明', h('textarea', {id:'xText', rows:5, value:o.text}), p === 'negative' ? '多套用 ||| 隔开，每次随机一条；可用 {orderSn} {goodsSpec}' : null, true));
+  openDrawer(EV[p].title + '设置', [
+    h('div', {cls:'sec', text:'读取哪些评价'}),
+    h('div', {cls:'grid'},
+      fld('描述分', h('input', {type:'text', id:'xSc', value:c.scores}), '逗号隔开，例如 1,2。留空 = 全部星级'),
+      fld('最近几天', h('input', {type:'text', id:'xDays', value:c.days}), '例如 90'),
+      fld('最多翻几页', h('input', {type:'text', id:'xPages', value:c.pages})),
+      fld('每条间隔（秒）', h('input', {type:'text', id:'xDl', value:c.delay}), '例如 2,4')),
+    h('div', {cls:'sec', text:p === 'reply' ? '回复内容' : (p === 'report' ? '举报内容' : '申诉内容')}),
+    g,
+    h('details', {cls:'adv'}, h('summary', {text:'高级：页面改版时才需要改'}), h('div', {cls:'grid', style:'margin-top:12px'},
+      fld('行内按钮文字', h('input', {type:'text', id:'xAct', value:o.action})),
+      fld('弹窗标题关键字', h('input', {type:'text', id:'xDlg', value:o.dialog}))))
+  ], function(){
+    var t = val('xText').trim(); if(!t){ toast('内容不能为空'); return false; }
+    var sc = val('xSc').replace(/，/g, ',').replace(/\s/g, ''), dy = val('xDays').trim() || '90', pg = val('xPages').trim() || '3', dly = normDelay(val('xDl').trim() || '2,4');
+    if(!/^([1-5](,[1-5])*)?$/.test(sc)){ toast('描述分只能填 1~5，用逗号隔开，例如 1,2'); return false; }
+    if(!isWhole(dy, 1)){ toast('最近几天要填大于 0 的整数'); return false; }
+    if(!isWhole(pg, 1)){ toast('翻几页要填大于 0 的整数'); return false; }
+    if(!dly){ toast(DELAY_TIP); return false; }
+    c.scores = sc; c.days = dy; c.pages = pg; c.delay = dly;
+    var save = {delay:c.delay, scores:c.scores, days:c.days, pages:c.pages};
+    if(p === 'negative'){ c.nReason = val('xRadio'); c.nText = t; c.nAction = val('xAct').trim() || '举报'; c.nDialog = val('xDlg').trim() || '举报该评价'; save.n_reason = c.nReason; save.n_text = t; }
+    if(p === 'report'){ c.rType = val('xRadio').trim() || '利用评价要挟'; c.rText = t; c.rAction = val('xAct').trim() || '举报'; c.rDialog = val('xDlg').trim() || '举报该评价'; save.rtype = c.rType; save.rmsg = t; }
+    if(p === 'reply'){ c.replyText = t; c.replyAction = val('xAct').trim() || '回复'; c.replyDialog = val('xDlg').trim() || '回复'; save.reply_text = t; }
+    return post('/api/save', save);
+  });
 }
 
-/* --- 未接入 --- */
-function renderStub(id){
-  var meta = {
-    helprate:{title:'求助率维护', url:'https://mms.pinduoduo.com/aftersales/aftersale_list',
-      desc:'平台「求助率」来自售后纠纷工单，需要按工单逐条处理。原版该功能走的是售后列表 + 自动跟进，本复刻未接入。',
-      how:['打开售后列表，按「平台介入/求助」筛出工单','对每条工单做一次跟进（选原因 + 填说明）','把选择器补进 app/pdd_ops.py，再挂到本页']},
-    seed:{title:'店铺种草', url:'https://mms.pinduoduo.com/goods/goods_list',
-      desc:'种草是内容侧的图文/视频发布，平台不同入口差异较大，本复刻未接入。',
-      how:['先在后台确认种草入口地址（商品-内容营销 等）','把发布表单的选择器抓下来','按「评价类」那套通用引擎再挂一个模式']}
-  }[id];
-  var v = $('view');
-  v.appendChild(banner(meta.title, '本页为占位：功能未接入，但入口已就位'));
-  var c = card('说明');
-  c.body.appendChild(el('div','note', meta.desc));
-  var ul = el('div','note');
-  meta.how.forEach(function(h,i){ ul.appendChild(el('div',null,(i+1)+'. '+h)); });
-  c.body.appendChild(el('div',null,'')); c.body.appendChild(ul);
-  var act = el('div','actions');
-  act.appendChild(btn('打开对应后台页面','primary', function(){
-    post('/api/open', {url: meta.url}).then(function(d){ if(!d.ok) alert(d.msg||'打开失败'); });
-  }));
-  c.body.appendChild(act); v.appendChild(c.root);
+/* ---------- 真提交前的确认 + 跑完后的结果 ---------- */
+function confirmReal(o){
+  var ids = o.ids, n = ids.length, undried = ids.filter(function(x){ return !S.dried[o.key][x]; }).length;
+  var willDo = n;
+  var body = [h('p', null, '会在拼多多商家后台真的提交，', h('b', {text:'提交后不能撤回'}), '。')];
+  if(o.picked && o.picked > n) body.push(h('p', {text:'你选了 ' + o.picked + ' ' + o.unit + '，按设置这一轮最多处理 ' + n + ' ' + o.unit + '，就是下面这几' + o.unit + '，剩下的下次再跑。'}));
+  if(undried) body.push(h('div', {cls:'warnline', text:(undried === n ? '这些' : '其中 ' + undried + ' ' + o.unit) + '还没演练过。建议先点「演练（不提交）」，看日志确认填得对，再来提交。'}));
+  body.push(h('div', {cls:'box'}, ids.slice(0, 8).map(function(x){ return h('div', {text:x}); }), n > 8 ? h('div', {text:'…另外 ' + (n - 8) + ' ' + o.unit}) : null));
+  (o.lines || []).forEach(function(l){ if(l) body.push(h('p', {style:'font-size:12.5px;color:#8a919f', text:l})); });
+  return ask({title:o.verb + ' ' + willDo + ' ' + o.unit + o.what + '？', body:body, cancelValue:false,
+    buttons:[{text:'取消', value:false}, {text:'确认' + o.verb + ' ' + willDo + ' ' + o.unit, cls:'dng', value:true}]});
+}
+function afterRun(page, key, d, dry, ids, what){
+  if(!d.ok){ S.last[page] = {title:what + (dry ? '演练' : '') + '没跑起来', detail:d.msg || '未知错误', bad:true}; render(); return; }
+  var results = d.results || [];
+  results.forEach(function(r){ var id = r.sn || r.orderSn; if(id){ S.res[key][id] = r.result; if(dry && r.result === 'dry') S.dried[key][id] = 1; } });
+  var parts = ['成功 ' + (d.done || 0), '失败 ' + (d.fail || 0)]; if(d.skip != null) parts.push('跳过 ' + d.skip);
+  S.last[page] = {title:what + (dry ? '演练完成：' : '提交完成：') + parts.join('，') + (d.stopped ? '（按你的要求中途停下了）' : ''),
+    detail:dry ? '演练只填写、不提交。每一步在「运行日志」里，截图在安装目录的 _tmp 文件夹。' : '每一条的结果在下面列表的状态栏，细节看「运行日志」。',
+    bad:!!d.fail};
+  render();
 }
 
-/* ---------- 状态 ---------- */
-function loadState(){
-  fetch('/api/state').then(function(r){return r.json();}).then(function(s){
-    var c = $('cLogin');
-    if(s.logged_in){ c.className='chip ok'; c.textContent='已登录'; }
-    else { c.className='chip no'; c.textContent='未登录'; }
-    window.__profiles = s.profiles || [];
-    $('cProfile').textContent = s.profile || 'userdata';
-    if($('cVer')) $('cVer').textContent = '构建 ' + (s.version || '—');
-    var banner = document.getElementById('loginWarn');
-    var _ok = !!(s.logged_in && s.mall && s.mall.name);
-    if(!_ok){
-      if(!banner){
-        banner = document.createElement('div');
-        banner.id = 'loginWarn';
-        banner.style.cssText = 'position:fixed;top:0;left:0;right:0;z-index:99;background:#fff3cd;color:#8a6100;padding:6px 14px;font-size:13px;border-bottom:1px solid #ffe08a';
-        banner.textContent = '未登录：请点右上角「登录商家后台」扫码，登录成功后再跑（顶栏「构建」时间是当前生效的代码版本，若不是最新说明需要关掉窗口重开）。';
-        document.body.appendChild(banner);
-      }
-    } else if(banner){ banner.remove(); }
-    (function(){
-      var m = s.mall || {};
-      var n = $('cShopName'), i = $('cMallId');
-      if(m.name){ n.textContent = m.name; i.textContent = m.id ? ('  #' + m.id) : ''; $('cShop').className='chip ok'; }
-      else { n.textContent = '未登录'; i.textContent=''; $('cShop').className='chip no'; }
-    })();
-    try{
-      CURSTATE.amount = s.settings['申诉']['amount'] || 'auto';
-      CURSTATE.reasonGoods = s.settings['申诉']['reason_goods'] || '非以上申诉原因';
-      CURSTATE.delay = s.settings['申诉']['delay'] || '2,4';
-      CURSTATE.max = s.settings['申诉']['max'] || '5';
-      CURSTATE.pages = s.settings['举报']['pages'] || '5';
-      CURSTATE.scores = s.settings['举报']['scores'] || '1,2';
-      CURSTATE.days = s.settings['举报']['days'] || '90';
-      CURSTATE.cReason = s.settings['申诉']['complain_reason'] || '';
-      CURSTATE.cText = s.settings['申诉']['msg_complain'] || '该负向体验与实际情况不符，商家已按平台规则履约，恳请核实撤销。';
-      CURSTATE.nReason = s.settings['举报']['negative_reason'] || '利用评价要挟';
-      CURSTATE.nText = s.settings['举报']['negative_text'] || '该评价内容与事实不符，存在恶意差评倾向，恳请平台核实处理。';
-      CURSTATE.picMode = s.settings['申诉']['pic_mode'] || 'auto';
-      CURSTATE.picDir = s.settings['申诉']['pic_dir'] || 'pics';
-      CURSTATE.picMax = s.settings['申诉']['pic_max'] || '3';
-      CURSTATE.msgGoods = (s.settings['申诉']['msg_货款'] || '').trim() || DEF_MSG.goods;
-      CURSTATE.msgFreight = (s.settings['申诉']['msg_运费'] || '').trim() || DEF_MSG.freight;
-      var box = document.getElementById('fMsg');
-      if(box && !box.dataset.touched){
-        box.value = ($('fKind').value === '运费申诉') ? CURSTATE.msgFreight : CURSTATE.msgGoods;
-      }
-    }catch(e){}
-    $('foot').textContent = s.logged_in ? '店铺已就绪，可直接运行' : '请先登录商家后台';
-    if(s.browser_open && $('btnLogin') && $('btnLogin').textContent === '登录商家后台'){
-      $('btnLogin').textContent = '浏览器已打开，去扫码';
+/* ---------- 运行日志 ---------- */
+var LOGS = [], LOGNEXT = 0, LOGERR = false;
+var ERR_RE = /ERROR|Traceback|出错|异常|失败(?!\s*0\b)/;   // 「失败 0」不算出错
+function pageLog(v){
+  var only = h('input', {type:'checkbox'}); only.checked = LOGERR;
+  only.onchange = function(){ LOGERR = only.checked; paintLog(); };
+  v.appendChild(head('运行日志', '程序每一步做了什么都在这里。出问题时把这页截图发给我。',
+    [h('label', {style:'display:flex;align-items:center;gap:6px;font-size:13px;color:#4a505c;cursor:pointer'}, only, '只看出错'),
+     h('button', {cls:'btn', onclick:function(){ LOGS = []; paintLog(); }}, '清空显示')]));
+  v.appendChild(h('div', {cls:'logbox', id:'logbox'}));
+  paintLog();
+}
+function paintLog(){
+  var box = $('logbox'); if(!box) return;
+  box.innerHTML = '';
+  LOGS.filter(function(x){ return !LOGERR || ERR_RE.test(x.m); }).forEach(function(x){ box.appendChild(logLine(x)); });
+  box.scrollTop = box.scrollHeight;
+}
+function logLine(x){
+  var cls = ERR_RE.test(x.m) ? 'e' : (/完成|成功|-> ok|-> dry|已保存/.test(x.m) ? 'g' : '');
+  return h('div', null, h('span', {cls:'t', text:x.t}), h('span', {cls:cls, text:x.m}));
+}
+function pullLog(){
+  fetch('/api/log?after=' + LOGNEXT).then(function(r){ return r.json(); }).then(function(d){
+    var items = d.items || []; if(!items.length) return;
+    LOGNEXT = d.next;
+    items.forEach(function(x){ LOGS.push(x); });
+    if(LOGS.length > 3000) LOGS = LOGS.slice(-2000);
+    if(S.busy){ var last = String(items[items.length - 1].m || '').trim(); if(last) $('runLast').textContent = last.slice(0, 90); }
+    var box = $('logbox');
+    if(box){
+      var stick = box.scrollTop + box.clientHeight >= box.scrollHeight - 30;
+      items.forEach(function(x){ if(!LOGERR || ERR_RE.test(x.m)) box.appendChild(logLine(x)); });
+      if(stick) box.scrollTop = box.scrollHeight;
     }
-    try { render(); } catch(e) {}
+  }).catch(function(){});
+}
+setInterval(pullLog, 1000);
+
+/* ---------- 设置 ---------- */
+function pageSettings(v){
+  var st = S.state || {}, c = S.cfg;
+  v.appendChild(head('设置', '这里的改动会写进安装目录的 设置.ini。', []));
+  var sniffOn = !!st.sniff;
+  var sw = h('button', {cls:'sw' + (sniffOn ? ' on' : ''), title:'开关接口记录器', onclick:function(){
+    post('/api/sniff', {on:!sniffOn}).then(function(d){ if(d.ok){ toast(d.on ? '接口记录器已打开' : '接口记录器已关闭'); loadState(); } });
+  }});
+  var dl = h('input', {type:'text', id:'sDelay', value:c.delay, style:'width:160px'});
+  v.appendChild(h('div', {cls:'card'}, h('div', {cls:'hd'}, h('h3', {text:'店铺与登录'})), h('div', {cls:'bd'},
+    h('div', {cls:'sum', style:'margin-bottom:14px'},
+      h('span', null, h('b', {text:'当前档位'}), st.profile || 'userdata'),
+      h('span', null, h('b', {text:'店铺'}), (st.mall && st.mall.name) ? st.mall.name + (st.mall.id ? '（#' + st.mall.id + '）' : '') : '还没读到'),
+      h('span', null, h('b', {text:'登录'}), st.logged_in ? '已登录' : '未登录')),
+    h('div', {style:'display:flex;gap:10px'},
+      h('button', {cls:'btn', onclick:refreshShop}, icon('refresh'), '重新读取店铺信息'),
+      h('button', {cls:'btn', onclick:addProfile}, '新建档位（登录另一家店）')))));
+  v.appendChild(h('div', {cls:'card'}, h('div', {cls:'hd'}, h('h3', {text:'通用'})), h('div', {cls:'bd'},
+    h('div', {cls:'grid'},
+      fld('默认操作间隔（秒）', h('div', {cls:'inl'}, dl,
+        h('button', {cls:'btn', onclick:function(){ var d = normDelay(dl.value.trim() || '2,4'); if(!d){ toast(DELAY_TIP); return; } c.delay = d; post('/api/save', {delay:d}).then(function(r){ toast(r.ok ? '已保存' : '保存失败'); }); }}, '保存')),
+        '例如 2,4 = 每条之间随机等 2~4 秒。太快容易触发平台风控'),
+      h('div', {cls:'f'}, h('label', {text:'接口记录器'}), h('div', {cls:'tg'}, sw, h('div', {cls:'help', style:'margin-top:0',
+        text:'打开后，刷新列表时会把拼多多接口的请求记进运行日志，用来排查页面改版。平时不用开。'})))))));
+  v.appendChild(h('div', {cls:'card'}, h('div', {cls:'hd'}, h('h3', {text:'关于'})), h('div', {cls:'bd'},
+    h('div', {cls:'sum'}, h('span', null, h('b', {text:'程序构建时间'}), st.version || '—'),
+      h('span', null, h('b', {text:'提示'}), '构建时间不是最新的，关掉窗口重新打开')))));
+}
+
+/* ---------- 未接入 ---------- */
+function pageStub(v, id){
+  var m = {
+    helprate:{t:'求助率维护', u:'https://mms.pinduoduo.com/aftersales/aftersale_list', d:'平台的「求助率」来自售后纠纷工单，需要逐条跟进。这个功能还没接入，可以先打开售后列表手动处理。'},
+    seed:{t:'店铺种草', u:'https://mms.pinduoduo.com/goods/goods_list', d:'种草是图文 / 视频发布，入口各不相同。这个功能还没接入，可以先打开后台手动处理。'}
+  }[id];
+  v.appendChild(head(m.t, '还没接入', []));
+  v.appendChild(h('div', {cls:'card'}, h('div', {cls:'bd'}, h('p', {style:'margin:0 0 14px;color:#4a505c', text:m.d}),
+    h('button', {cls:'btn pri', onclick:function(){ post('/api/open', {url:m.u}).then(function(d){ if(!d.ok) info('没打开', [d.msg || '未知错误']); }); }}, '在浏览器里打开对应页面'))));
+}
+
+/* ================= 抽屉 / 表单小件 ================= */
+var _dSave = null;
+function openDrawer(title, body, onSave){
+  $('dTitle').textContent = title; var b = $('dBody'); b.innerHTML = ''; add(b, body); b.scrollTop = 0;
+  _dSave = onSave; $('dMask').classList.add('show'); $('drawer').classList.add('show');
+}
+function closeDrawer(){ $('dMask').classList.remove('show'); $('drawer').classList.remove('show'); _dSave = null; }
+$('dClose').onclick = closeDrawer; $('dCancel').onclick = closeDrawer; $('dMask').onclick = closeDrawer;
+$('dSave').onclick = function(){
+  if(!_dSave) return closeDrawer();
+  var r = _dSave(); if(r === false) return;
+  closeDrawer(); render();
+  if(r && r.then) r.then(function(d){ toast(d && d.ok ? '已保存到 设置.ini' : '没写进 设置.ini，这次改动只在窗口开着时有效'); });
+};
+function fld(label, input, help, wide){ return h('div', {cls:'f' + (wide ? ' wide' : '')}, h('label', {text:label}), input, help ? h('div', {cls:'help', text:help}) : null); }
+function sel(id, opts, v){
+  var s = h('select', {id:id});
+  opts.forEach(function(o){ var op = h('option', {value:o[0], text:o[1]}); if(o[0] === v) op.selected = true; s.appendChild(op); });
+  return s;
+}
+
+/* ================= 忙碌 / 停止 ================= */
+function busy(b, title){
+  S.busy = b;
+  $('runBar').classList.toggle('show', b);
+  $('cRun').style.display = b ? '' : 'none';
+  if(b){ $('runTitle').textContent = title || '正在执行'; $('cRun').textContent = title || '正在执行'; $('runLast').textContent = '';
+         $('btnStop').disabled = false; $('btnStop').textContent = '做完这条就停'; }
+  refreshDock();
+}
+$('btnStop').onclick = function(){
+  var b = this;
+  post('/api/stop').then(function(d){
+    if(d.ok){ b.disabled = true; b.textContent = '会在这条做完后停下'; }
+    else toast(d.msg || '停不下来，只能等它跑完');
+  });
+};
+
+/* ================= 登录 / 店铺 / 档位 ================= */
+var COLORS = ['#2f6bed','#a16207','#4d7c0f','#7c3aed','#0e7490','#be185d'];
+function paintShops(){
+  var st = S.state || {}, box = $('shopList'); box.innerHTML = '';
+  var profs = (st.profiles && st.profiles.length) ? st.profiles.slice() : [st.profile || 'userdata'];
+  if(st.profile && profs.indexOf(st.profile) < 0) profs.unshift(st.profile);
+  profs.forEach(function(p, i){
+    var cur = p === st.profile;
+    var name = cur && st.mall && st.mall.name ? st.mall.name : (p === 'userdata' ? '默认档位' : p);
+    var stEl = cur ? h('div', {cls:'st ' + (st.logged_in ? 'ok' : 'no')}, h('i'), (st.logged_in ? '已登录' : '未登录') + ' · 当前')
+                   : h('div', {cls:'st'}, h('i'), '点一下切换');
+    box.appendChild(h('div', {cls:'shop' + (cur ? ' on' : ''), title:cur ? '当前档位 ' + p : '切换到档位 ' + p, onclick:function(){ if(!cur) switchProfile(p); }},
+      h('div', {cls:'av', style:'background:' + COLORS[i % COLORS.length], text:name.slice(0, 1)}),
+      h('div', {style:'min-width:0'}, h('div', {cls:'nm', text:name}), stEl)));
+  });
+}
+function loadState(){
+  return fetch('/api/state').then(function(r){ return r.json(); }).then(function(st){
+    S.state = st;
+    if(!S.inited){ initCfg(st); S.inited = true; render(); }
+    var ok = !!st.logged_in;
+    var c = $('cLogin'); c.className = 'chip ' + (ok ? 'ok' : 'no'); c.innerHTML = '';
+    add(c, [h('span', {cls:'dot'}), h('span', {text:ok ? '已登录商家后台' : '未登录'})]);
+    $('cShopName').textContent = (st.mall && st.mall.name) ? st.mall.name : '还没读到';
+    $('loginBar').classList.toggle('show', !(ok && st.mall && st.mall.name));
+    var bl = $('btnLogin');
+    if(!bl.disabled) bl.textContent = (ok && st.mall && st.mall.name) ? '重新扫码登录' : (st.browser_open ? '浏览器已打开，去扫码' : '登录商家后台');
+    paintShops();
+    if(S.page === 'settings' && !document.querySelector('#sDelay:focus')) render();
+  }).catch(function(){
+    var c = $('cLogin'); c.className = 'chip no'; c.innerHTML = ''; add(c, [h('span', {cls:'dot'}), h('span', {text:'连不上本地服务'})]);
   });
 }
 $('btnLogin').onclick = function(){
-  var b = this;
-  if(b.disabled) return;
-  b.disabled = true; b.textContent = '正在启动浏览器…';
+  var b = this; if(b.disabled) return;
+  b.disabled = true; b.textContent = '正在打开浏览器…';
   post('/api/login').then(function(){
     var n = 0, opened = false;
     var timer = setInterval(function(){
       fetch('/api/state').then(function(r){ return r.json(); }).then(function(s){
-        if(s.browser_open && !opened){ opened = true; b.textContent = '浏览器已打开，去扫码'; loadState(); }
-        if(!opened && s.last_error){
-          clearInterval(timer);
-          b.disabled = false; b.textContent = '登录商家后台';
-          alert('浏览器没能启动：' + s.last_error);
-          return null;
-        }
+        if(s.browser_open && !opened){ opened = true; b.textContent = '去浏览器里扫码…'; loadState(); }
+        if(!opened && s.last_error){ clearInterval(timer); b.disabled = false; b.textContent = '登录商家后台'; info('浏览器没能打开', [s.last_error]); return null; }
         return post('/api/login/check');
       }).then(function(d){
         if(!d) return;
-        if(d.ok){
-          clearInterval(timer);
-          b.disabled = false; b.textContent = '登录商家后台';
-          alert('已保存 PASS_ID：' + d.pass_id);
-          loadState();
-        } else if(++n > 60){
-          clearInterval(timer);
-          b.disabled = false; b.textContent = '登录商家后台';
-          alert(opened ? '浏览器已打开但还没检测到登录，完成扫码后再点一次。'
-                       : '浏览器似乎没起来，看右下角日志里的报错。');
-        }
+        if(d.ok){ clearInterval(timer); b.disabled = false; b.textContent = '登录商家后台'; toast('登录成功' + (d.mall && d.mall.mall_name ? '：' + d.mall.mall_name : '')); loadState(); }
+        else if(++n > 60){ clearInterval(timer); b.disabled = false; b.textContent = '登录商家后台';
+          info('还没检测到登录', [opened ? '浏览器已经打开了，扫码登录后再点一次「登录商家后台」。' : '浏览器好像没打开，去「运行日志」看看报错。']); }
       }).catch(function(){});
     }, 2000);
-  }).catch(function(e){
-    b.disabled = false; b.textContent = '登录商家后台';
-    alert('请求失败：' + e);
   });
 };
-$('btnSniff').onclick = function(){
-  var on = this.dataset.on === '1';
-  post('/api/sniff', {on: !on}).then(function(d){
-    document.getElementById('btnSniff').dataset.on = d.on ? '1' : '0';
-    document.getElementById('btnSniff').textContent = d.on ? '记录接口 · 开' : '记录接口';
-    alert(d.on ? '已开启：之后刷新列表时，日志里会出现 [SNIFF] 请求体，方便升级成接口直连。' : '已关闭');
-  }).catch(function(){ alert('开关失败'); });
-};
-$('q').oninput = function(){
-  var k = this.value.trim();
-  document.querySelectorAll('.items a').forEach(function(a){
-    a.style.display = (!k || a.textContent.indexOf(k)>=0) ? '' : 'none';
-  });
-};
-
-/* ---------- 日志 ---------- */
-function pullLog(){
-  fetch('/api/log?after='+CURSOR).then(function(r){return r.json();}).then(function(d){
-    if(!d.items.length) return;
-    var box = $('log');
-    d.items.forEach(function(it){
-      var row = el('div');
-      var t = el('span','t',it.t); row.appendChild(t);
-      var m = el('span','', it.m); if(it.m.indexOf('ERROR')===0) m.className='r';
-      row.appendChild(m); box.appendChild(row);
-    });
-    CURSOR = d.next; box.scrollTop = box.scrollHeight;
-  }).catch(function(){});
-}
-setInterval(pullLog, 900);
-$('cShop').onclick = function(){
-  var n = $('cShopName'); var old = n.textContent;
-  n.textContent = '读取中…';
+function refreshShop(){
+  $('cShopName').textContent = '读取中…';
   post('/api/shop/refresh').then(function(d){
-    n.textContent = old;
-    if(d.ok){ alert('店铺：' + d.mall.mall_name + '  #' + d.mall.mall_id); loadState(); }
-    else { alert(d.msg || '读取失败'); }
-  }).catch(function(){ n.textContent = old; alert('请求失败'); });
-};
-
-$('cProfileChip').onclick = function(){
-  var cur = $('cProfile').textContent;
-  var all = (window.__profiles || [cur]).join(' / ');
-  var name = prompt('切换店铺档位（一个档位=一套独立登录态）\n\n已有: ' + all +
-                    '\n\n输入档位名（新名字会新建，如 userdata_2）:', cur);
-  if(!name || name === cur) return;
-  post('/api/profile/switch', {profile: name}).then(function(d){
-    if(!d.ok){ alert(d.msg || '切换失败'); return; }
-    alert('已切到档位 ' + d.profile + '\n\n现在点右上角「登录商家后台」，在弹出的浏览器里登录这个店铺即可。');
-    $('cProfile').textContent = d.profile;
+    if(d.ok) toast('店铺：' + d.mall.mall_name); else info('没读到店铺', [d.msg || '未知错误']);
     loadState();
-  }).catch(function(e){ alert('切换失败: ' + e); });
-};
+  });
+}
+$('cShop').onclick = refreshShop;
+function resetLists(){
+  S.appeals = S.complaints = S.evals = null; S.hidden = 0;
+  S.sel = {appeal:{}, complaint:{}, eval:{}}; S.res = {appeal:{}, complaint:{}, eval:{}}; S.dried = {appeal:{}, complaint:{}, eval:{}}; S.last = {};
+}
+function doSwitch(name){
+  busy(true, '正在切换档位');
+  post('/api/profile/switch', {profile:name}).then(function(d){
+    busy(false);
+    if(!d.ok){ info('没切换成功', [d.msg || '未知错误']); return; }
+    resetLists();
+    toast(d.logged_in ? '已切到 ' + d.profile : '已切到 ' + d.profile + '，点「登录商家后台」登录这家店');
+    loadState(); renderNav(); render();
+  });
+}
+function switchProfile(p){
+  if(S.busy){ toast('正在执行，等它跑完再切换'); return; }
+  ask({title:'切换到档位 ' + p + '？', cancelValue:false, body:[h('p', {text:'一个档位就是一套独立的登录状态，用来管另一家店。切换后列表会清空，需要重新刷新。'})],
+    buttons:[{text:'取消', value:false}, {text:'切换', cls:'pri', value:true}]}).then(function(ok){ if(ok) doSwitch(p); });
+}
+function addProfile(){
+  if(S.busy){ toast('正在执行，等它跑完再新建'); return; }
+  var used = (S.state && S.state.profiles) || [], n = 2;
+  while(used.indexOf('userdata_' + n) >= 0) n++;
+  var inp = h('input', {type:'text', value:'userdata_' + n, style:'width:100%;height:36px;border:1px solid #e7e9ee;border-radius:8px;padding:0 10px;outline:none'});
+  ask({title:'新建档位', cancelValue:null, body:[h('p', {text:'给另一家店建一套独立的登录状态。名字要以 userdata 开头，只能用字母、数字和下划线。'}), inp],
+    buttons:[{text:'取消', value:null}, {text:'新建并切换', cls:'pri', value:'go'}]}).then(function(v){
+    if(!v) return;
+    var name = (inp.value || '').trim();
+    if(!/^userdata\w*$/.test(name)){ info('名字不对', ['要以 userdata 开头，只能用字母、数字和下划线，例如 userdata_2。']); return; }
+    doSwitch(name);
+  });
+}
+$('btnAddProfile').onclick = addProfile;
 
-$('btnLog').onclick = function(){ $('drawer').classList.toggle('open'); };
-$('fabLog').onclick = function(){ $('drawer').classList.toggle('open'); };
-$('btnCloseLog').onclick = function(){ $('drawer').classList.remove('open'); };
-$('btnClearLog').onclick = function(){ $('log').innerHTML=''; };
-
-renderNav(); render(); loadState();
+renderNav(); render(); loadState(); setInterval(loadState, 15000);
 </script>
 </body></html>
