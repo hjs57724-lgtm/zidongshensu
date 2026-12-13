@@ -289,7 +289,9 @@ var DELAY_TIP = '间隔要写成两个数，例如 2,4。最少 ' + MIN_DELAY + 
 function capOf(v){ return parseInt(v, 10) || 0; }
 function capText(v){ return capOf(v) ? String(capOf(v)) : '不限'; }
 /* 按列表顺序取勾选的, 超过每轮上限的这次不发给后台 */
-function pickCapped(rows, key, idOf, cap){ var ids = (rows || []).map(idOf).filter(function(x){ return S.sel[key][x]; }); return cap && ids.length > cap ? ids.slice(0, cap) : ids; }
+function pickCapped(rows, key, idOf, cap, skip){ var ids = (rows || []).filter(function(r){ return S.sel[key][idOf(r)] && !(skip && skip(r)); }).map(idOf); return cap && ids.length > cap ? ids.slice(0, cap) : ids; }
+/* 真提交时先去掉之前已提交过的, 再按每轮上限取 */
+function wasDone(rec){ return !!(rec && rec.ok); }
 var CAP_TIP = '0 = 不限。勾得再多，一轮也只做这么多';
 function stars(n){ n = parseInt(n, 10); if(!(n >= 1 && n <= 5)) return ''; return '★★★★★'.slice(0, n) + '☆☆☆☆☆'.slice(0, 5 - n); }
 
@@ -417,8 +419,23 @@ function resultBox(key){
   if(r) add(n, h('div', null, h('div', {cls:'t', text:r.title}), r.detail ? h('div', {cls:'d', text:r.detail}) : null));
   return n;
 }
-var RES = {ok:['已提交','ok'], dry:['演练通过','blue'], skip:['跳过','warn'], fail:['失败','no'], error:['出错','no'], probe:['不在队列','warn'], limit:['次数到上限','warn']};
+var RES = {done_before:['之前已提交过，跳过','warn'], ok:['已提交','ok'], dry:['演练通过','blue'], skip:['跳过','warn'], fail:['失败','no'], error:['出错','no'], probe:['不在队列','warn'], limit:['次数到上限','warn']};
 function pillFor(code){ var x = RES[code] || [String(code), '']; return h('span', {cls:'pill ' + x[1], text:x[0]}); }
+/* 结果和演练标记按「哪类操作」分开记: 售后申诉分货款/运费, 评价三页各一份 */
+function dkey(key, page){ return key === 'appeal' ? 'appeal_' + S.appealKind : key === 'eval' ? 'eval_' + EV[page].mode : key; }
+function bag(o, k){ return o[k] || (o[k] = {}); }
+function resetKeys(prefix){ [S.res, S.dried].forEach(function(o){ Object.keys(o).forEach(function(k){ if(k.indexOf(prefix) === 0) delete o[k]; }); }); }
+/* 列表带回来的处理记录: 演练过的直接算演练过; 提交过的显示时间 */
+function loadHist(rows, prefix, idOf, kindOf){
+  (rows || []).forEach(function(r){ var hh = r.hist || {};
+    Object.keys(kindOf ? hh : {_:hh}).forEach(function(kd){ var rec = kindOf ? hh[kd] : hh, k = kindOf ? prefix + kd : prefix;
+      if(rec && rec.dry) bag(S.dried, k)[idOf(r)] = 1; }); });
+}
+function histPill(rec, todo){
+  if(rec && rec.ok) return h('span', {cls:'pill ok', title:'处理记录：' + rec.ok + ' 提交', text:'已提交过 ' + rec.ok});
+  if(rec && rec.dry) return h('span', {cls:'pill blue', title:'处理记录：' + rec.dry + ' 演练', text:'演练过 ' + rec.dry});
+  return h('span', {cls:'pill', text:todo});
+}
 function selKeys(k){ return Object.keys(S.sel[k]).filter(function(x){ return S.sel[k][x]; }); }
 function selCount(k){ return selKeys(k).length; }
 
@@ -443,7 +460,7 @@ function listCard(o){
         all.checked = rows.every(function(x){ return S.sel[k][o.idOf(x)]; });
         var st = $('statSel'); if(st) st.textContent = String(selCount(k));
       };
-      var res = S.res[k][id];
+      var res = bag(S.res, o.resKey || k)[id];
       body.appendChild(h('div', {cls:'row'}, cb, o.cells(r), h('div', {cls:'c-st'}, res ? pillFor(res) : (o.status ? o.status(r) : null))));
     });
   }
@@ -507,7 +524,8 @@ function pageAppeal(v){
     idOf:function(r){ return r.orderSn; },
     headCells:[h('div', {cls:'c-sn', text:'订单号'}), h('div', {cls:'c-txt', text:'商品规格'}), h('div', {cls:'c-st', text:'状态'})],
     cells:function(r){ return [h('div', {cls:'c-sn', title:r.orderSn, text:r.orderSn}), h('div', {cls:'c-txt', title:r.goodsSpec, text:r.goodsSpec || '—'})]; },
-    status:function(){ return h('span', {cls:'pill', text:'待申诉'}); },
+    resKey:dkey('appeal'),
+    status:function(r){ return histPill((r.hist || {})[S.appealKind], '待申诉'); },
     notLoaded:'点右上角「刷新列表」，会打开商家后台读取可申诉订单。',
     emptyText:S.hidden ? ('另有 ' + S.hidden + ' 单在极速退款 / 赔偿 / 换货队列，这里不处理。') : '维权申诉队列里现在没有订单。',
     extra:more}));
@@ -519,17 +537,19 @@ function loadAppeals(){
   post('/api/appeals/list').then(function(d){
     busy(false);
     if(!d.ok){ info('没读到列表', [d.msg || '未知错误']); return; }
-    S.appeals = d.rows || []; S.hidden = d.hidden || 0; S.sel.appeal = {}; S.res.appeal = {};
+    S.appeals = d.rows || []; S.hidden = d.hidden || 0; S.sel.appeal = {}; resetKeys('appeal'); loadHist(S.appeals, 'appeal_', function(r){ return r.orderSn; }, true);
     toast('读到 ' + S.appeals.length + ' 单' + (S.hidden ? '，另有 ' + S.hidden + ' 单在其他队列' : ''));
     renderNav(); render();
   });
 }
 function runAppeal(dry){
   var picked = selKeys('appeal'); if(!picked.length) return;
-  var c = S.cfg, kind = S.appealKind, cap = parseInt(c.max, 10) || 0;
-  // 按列表顺序取, 超过「每轮最多」的这次不发给后台
-  var orders = (S.appeals || []).map(function(r){ return r.orderSn; }).filter(function(x){ return S.sel.appeal[x]; });
-  if(cap && orders.length > cap) orders = orders.slice(0, cap);
+  var c = S.cfg, kind = S.appealKind, cap = capOf(c.max);
+  // 按列表顺序取, 真提交先去掉之前已提交过的, 超过「每轮最多」的这次不发给后台
+  var skip = dry ? null : function(r){ return wasDone((r.hist || {})[kind]); };
+  var orders = pickCapped(S.appeals, 'appeal', function(r){ return r.orderSn; }, cap, skip);
+  var before = skip ? (S.appeals || []).filter(function(r){ return S.sel.appeal[r.orderSn] && skip(r); }).length : 0;
+  if(!orders.length){ info('勾的都已经提交过了', ['处理记录里这些订单都已经提交过，不会重复提交。要重新看可以点「演练」。']); return; }
   var go_ = function(){
     busy(true, dry ? '正在演练' + kind : '正在提交' + kind);
     post('/api/appeals/run', {orders:orders, kind:kind, amount:c.amount, max:c.max, delay:c.delay, dry:dry,
@@ -539,7 +559,7 @@ function runAppeal(dry){
     });
   };
   if(dry) return go_();
-  confirmReal({key:'appeal', what:kind, ids:orders, picked:picked.length, unit:'单', verb:'提交',
+  confirmReal({key:'appeal', what:kind, ids:orders, picked:picked.length - before, before:before, unit:'单', verb:'提交',
     lines:['金额：' + (c.amount === 'auto' ? '拉满' : c.amount === 'none' ? '不填' : c.amount + ' 元') + '；申诉原因：' + c.reasonGoods]}).then(function(ok){ if(ok) go_(); });
 }
 function prepareOne(){
@@ -566,7 +586,7 @@ function finishOne(){
     post('/api/appeals/finish', {orderSn:o[0], kind:S.appealKind, amount:c.amount, delay:c.delay, dry:dry, reason_goods:c.reasonGoods}).then(function(d){
       busy(false);
       if(!d.ok){ info('填单没成功', [d.msg || '未知错误']); return; }
-      S.res.appeal[o[0]] = d.result; if(dry && d.result === 'dry') S.dried.appeal[o[0]] = 1;
+      bag(S.res, dkey('appeal'))[o[0]] = d.result; if(dry && d.result === 'dry') bag(S.dried, dkey('appeal'))[o[0]] = 1;
       S.last.appeal = {title:(dry ? '填单完成，没有提交：' : '填单并提交：') + o[0] + ' → ' + pillFor(d.result).textContent,
         detail:'截图在安装目录的 _tmp 文件夹里。', bad:!(d.result === 'ok' || d.result === 'dry')};
       render();
@@ -627,7 +647,7 @@ function pageComplaint(v){
     idOf:function(r){ return r.ticketSn; },
     headCells:[h('div', {cls:'c-sn', text:'工单号'}), h('div', {cls:'c-sn2', text:'订单号'}), h('div', {cls:'c-txt', text:'商品'}), h('div', {cls:'c-st', text:'状态'})],
     cells:function(r){ return [h('div', {cls:'c-sn', title:r.ticketSn, text:r.ticketSn}), h('div', {cls:'c-sn2', title:r.orderSn, text:r.orderSn || '—'}), h('div', {cls:'c-txt', title:r.goodsName, text:r.goodsName || '—'})]; },
-    status:function(){ return h('span', {cls:'pill', text:'待申诉'}); },
+    status:function(r){ return histPill(r.hist, '待申诉'); },
     notLoaded:'点右上角「刷新工单」读取可申诉的客诉工单。', emptyText:'现在没有可申诉的负向体验工单。'}));
   dock({key:'complaint', unit:'条', realText:'提交申诉', onDry:function(){ runComplaint(true); }, onReal:function(){ runComplaint(false); }});
 }
@@ -636,13 +656,16 @@ function loadComplaints(){
   post('/api/complaints/list', {pages:S.cfg.cPages}).then(function(d){
     busy(false);
     if(!d.ok){ info('没读到工单', [d.msg || '未知错误']); return; }
-    S.complaints = d.rows || []; S.sel.complaint = {}; S.res.complaint = {};
+    S.complaints = d.rows || []; S.sel.complaint = {}; resetKeys('complaint'); loadHist(S.complaints, 'complaint', function(r){ return r.ticketSn; }, false);
     toast('读到 ' + S.complaints.length + ' 条工单'); renderNav(); render();
   });
 }
 function runComplaint(dry){
   var picked = selKeys('complaint'); if(!picked.length) return;
-  var c = S.cfg, tks = pickCapped(S.complaints, 'complaint', function(r){ return r.ticketSn; }, capOf(c.cMax));
+  var skip = dry ? null : function(r){ return wasDone(r.hist); };
+  var c = S.cfg, tks = pickCapped(S.complaints, 'complaint', function(r){ return r.ticketSn; }, capOf(c.cMax), skip);
+  var before = skip ? (S.complaints || []).filter(function(r){ return S.sel.complaint[r.ticketSn] && skip(r); }).length : 0;
+  if(!tks.length){ info('勾的都已经提交过了', ['处理记录里这些工单都已经提交过，不会重复提交。要重新看可以点「演练」。']); return; }
   var go_ = function(){
     busy(true, dry ? '正在演练负向体验申诉' : '正在提交负向体验申诉');
     post('/api/complaints/run', {tickets:tks, dry:dry, reason:c.cReason, text:c.cText, delay:c.delay, max:c.cMax}).then(function(d){
@@ -650,7 +673,7 @@ function runComplaint(dry){
     });
   };
   if(dry) return go_();
-  confirmReal({key:'complaint', what:'负向体验申诉', ids:tks, picked:picked.length, unit:'条', verb:'提交',
+  confirmReal({key:'complaint', what:'负向体验申诉', ids:tks, picked:picked.length - before, before:before, unit:'条', verb:'提交',
     lines:['原因：' + (c.cReason || '页面第一个') + '；说明：' + c.cText.slice(0, 40)]}).then(function(ok){ if(ok) go_(); });
 }
 function editComplaint(){
@@ -676,11 +699,11 @@ function editComplaint(){
 var EV_CAP = {negative:'nMax', report:'rMax', reply:'replyMax'}, EV_CAP_SAVE = {negative:'n_max', report:'r_max', reply:'reply_max'};
 var EV = {
   negative:{mode:'appeal', title:'差评申诉', desc:'对 1~2 星差评申诉。评价页只有「举报」入口，所以走举报里的恶意差评通道。', real:'提交申诉', verb:'提交', what:'差评申诉',
-    st:function(){ return h('span', {cls:'pill', text:'待申诉'}); }},
+    st:function(r){ return histPill((r.hist || {}).appeal, '待申诉'); }},
   report:{mode:'report', title:'差评举报', desc:'在商品评价页对差评点「举报」，选类型、填说明后提交。', real:'提交举报', verb:'举报', what:'差评举报',
-    st:function(r){ return h('span', {cls:'pill', text:r.reported ? '已举报' : '待举报'}); }},
+    st:function(r){ return r.reported ? h('span', {cls:'pill', text:'已举报'}) : histPill((r.hist || {}).report, '待举报'); }},
   reply:{mode:'reply', title:'评价回复', desc:'对还没回复的评价点「回复」，填入话术后提交。回复买家和其他顾客都能看到。', real:'提交回复', verb:'回复', what:'评价回复',
-    st:function(r){ return h('span', {cls:'pill', text:r.replied ? '已回复' : '待回复'}); }}
+    st:function(r){ return r.replied ? h('span', {cls:'pill', text:'已回复'}) : histPill((r.hist || {}).reply, '待回复'); }}
 };
 function evOpts(p){
   var c = S.cfg;
@@ -702,7 +725,7 @@ function pageEval(v, p){
   pairs.push(['间隔', c.delay + ' 秒']);
   v.appendChild(summary(pairs, function(){ editEval(p); }));
   v.appendChild(listCard({
-    key:'eval', title:'评价列表', tip:'差评申诉、差评举报、评价回复三页共用这份列表', rows:rows,
+    key:'eval', resKey:dkey('eval', p), title:'评价列表', tip:'差评申诉、差评举报、评价回复三页共用这份列表', rows:rows,
     idOf:function(r){ return r.orderSn; },
     headCells:[h('div', {cls:'c-sn', text:'订单号'}), h('div', {cls:'c-star', text:'描述分'}), h('div', {cls:'c-txt', text:'商品 / 评价内容'}), h('div', {cls:'c-st', text:'状态'})],
     cells:function(r){ return [h('div', {cls:'c-sn', title:r.orderSn, text:r.orderSn}), h('div', {cls:'c-star', text:stars(r.descScore)}),
@@ -716,13 +739,15 @@ function loadEvals(){
   post('/api/reviews/list', {pages:c.pages, scores:c.scores, days:c.days}).then(function(d){
     busy(false);
     if(!d.ok){ info('没读到评价', [d.msg || '未知错误']); return; }
-    S.evals = d.rows || []; S.sel.eval = {}; S.res.eval = {};
+    S.evals = d.rows || []; S.sel.eval = {}; resetKeys('eval'); loadHist(S.evals, 'eval_', function(r){ return r.orderSn; }, true);
     toast('读到 ' + S.evals.length + ' 条评价'); renderNav(); render();
   });
 }
 function runEval(p, dry){
   var e = EV[p], picked = selKeys('eval'); if(!picked.length) return;
-  var c = S.cfg, o = evOpts(p), ids = pickCapped(S.evals, 'eval', function(r){ return r.orderSn; }, capOf(c[EV_CAP[p]]));
+  var skip = dry ? null : function(r){ return wasDone((r.hist || {})[e.mode]); };
+  var c = S.cfg, o = evOpts(p), ids = pickCapped(S.evals, 'eval', function(r){ return r.orderSn; }, capOf(c[EV_CAP[p]]), skip);
+  var before = skip ? (S.evals || []).filter(function(r){ return S.sel.eval[r.orderSn] && skip(r); }).length : 0;
   if(p !== 'reply'){
     var high = (S.evals || []).filter(function(r){ return picked.indexOf(r.orderSn) >= 0 && !(parseInt(r.descScore, 10) <= 2); });
     if(high.length){ info('勾选里有不是差评的', ['有 ' + high.length + ' 条不是 1~2 星（例如 ' + high[0].orderSn + '）。对好评' + e.verb + '容易被平台判成恶意操作，先把它们取消勾选。']); return; }
@@ -735,7 +760,7 @@ function runEval(p, dry){
     });
   };
   if(dry) return go_();
-  confirmReal({key:'eval', what:e.what, ids:ids, picked:picked.length, unit:'条', verb:e.verb,
+  confirmReal({key:'eval', page:p, what:e.what, ids:ids, picked:picked.length - before, before:before, unit:'条', verb:e.verb,
     lines:[(o.radio ? '理由：' + o.radio + '；' : '') + (p === 'reply' ? '回复：' : '说明：') + o.text.slice(0, 40)]}).then(function(ok){ if(ok) go_(); });
 }
 function editEval(p){
@@ -777,10 +802,11 @@ function editEval(p){
 
 /* ---------- 真提交前的确认 + 跑完后的结果 ---------- */
 function confirmReal(o){
-  var ids = o.ids, n = ids.length, undried = ids.filter(function(x){ return !S.dried[o.key][x]; }).length;
+  var dk = dkey(o.key, o.page), ids = o.ids, n = ids.length, dried = bag(S.dried, dk), undried = ids.filter(function(x){ return !dried[x]; }).length;
   var willDo = n;
   var body = [h('p', null, '会在拼多多商家后台真的提交，', h('b', {text:'提交后不能撤回'}), '。')];
   if(o.picked && o.picked > n) body.push(h('p', {text:'你选了 ' + o.picked + ' ' + o.unit + '，按设置这一轮最多处理 ' + n + ' ' + o.unit + '，就是下面这几' + o.unit + '，剩下的下次再跑。'}));
+  if(o.before) body.push(h('div', {cls:'warnline', text:'你勾的里面有 ' + o.before + ' ' + o.unit + '之前已经提交过（看处理记录），这次不再提交。'}));
   if(undried) body.push(h('div', {cls:'warnline', text:(undried === n ? '这些' : '其中 ' + undried + ' ' + o.unit) + '还没演练过。建议先点「演练（不提交）」，看日志确认填得对，再来提交。'}));
   body.push(h('div', {cls:'box'}, ids.slice(0, 8).map(function(x){ return h('div', {text:x}); }), n > 8 ? h('div', {text:'…另外 ' + (n - 8) + ' ' + o.unit}) : null));
   (o.lines || []).forEach(function(l){ if(l) body.push(h('p', {style:'font-size:12.5px;color:#8a919f', text:l})); });
@@ -788,10 +814,12 @@ function confirmReal(o){
     buttons:[{text:'取消', value:false}, {text:'确认' + o.verb + ' ' + willDo + ' ' + o.unit, cls:'dng', value:true}]});
 }
 function afterRun(page, key, d, dry, ids, what){
+  var dk = dkey(key, page);
   if(!d.ok){ S.last[page] = {title:what + (dry ? '演练' : '') + '没跑起来', detail:d.msg || '未知错误', bad:true}; render(); return; }
   var results = d.results || [];
-  results.forEach(function(r){ var id = r.sn || r.orderSn; if(id){ S.res[key][id] = r.result; if(dry && r.result === 'dry') S.dried[key][id] = 1; } });
+  results.forEach(function(r){ var id = r.sn || r.orderSn; if(id){ bag(S.res, dk)[id] = r.result; if(dry && r.result === 'dry') bag(S.dried, dk)[id] = 1; } });
   var parts = ['成功 ' + (d.done || 0), '失败 ' + (d.fail || 0)]; if(d.skip != null) parts.push('跳过 ' + d.skip);
+  var dup = results.filter(function(r){ return r.result === 'done_before'; }).length; if(dup) parts.push('之前已提交过 ' + dup);
   S.last[page] = {title:what + (dry ? '演练完成：' : '提交完成：') + parts.join('，') + (d.stopped ? '（按你的要求中途停下了）' : ''),
     detail:dry ? '演练只填写、不提交。每一步在「运行日志」里，截图在安装目录的 _tmp 文件夹。' : '每一条的结果在下面列表的状态栏，细节看「运行日志」。',
     bad:!!d.fail};
@@ -977,7 +1005,7 @@ function refreshShop(){
 $('cShop').onclick = refreshShop;
 function resetLists(){
   S.appeals = S.complaints = S.evals = null; S.hidden = 0;
-  S.sel = {appeal:{}, complaint:{}, eval:{}}; S.res = {appeal:{}, complaint:{}, eval:{}}; S.dried = {appeal:{}, complaint:{}, eval:{}}; S.last = {};
+  S.sel = {appeal:{}, complaint:{}, eval:{}}; S.res = {}; S.dried = {}; S.last = {};
 }
 function doSwitch(name){
   busy(true, '正在切换档位');

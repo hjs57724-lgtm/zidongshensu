@@ -18,3 +18,5 @@ cookies.txt
 pics/*.png
 diag-*.png
 ui-*.png
+# 处理记录(含订单号, 不入库)
+_data/

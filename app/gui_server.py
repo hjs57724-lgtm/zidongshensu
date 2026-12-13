@@ -105,6 +105,88 @@ def stop_wanted():
     return False
 
 
+# ---------------- 处理记录: 哪些单演练过/提交过, 重启不丢; 已提交过的不再重复提交
+HIST_PATH = os.path.join(ROOT, "_data", "处理记录.json")
+HIST_LOCK = threading.Lock()
+
+
+def _hist_shop(cfg=None):
+    """按店铺分开记(多档位时每家店一份); 没读到店铺 ID 时按档位名"""
+    cfg = cfg or read_ini()
+    return str(cfg.get("店铺", {}).get("id") or "").strip() or ("档位:" + cfg.get("账号", {}).get("profile", "userdata"))
+
+
+def _hist_load():
+    try:
+        with open(HIST_PATH, encoding="utf-8") as fh:
+            d = json.load(fh)
+        return d if isinstance(d, dict) else {}
+    except Exception:
+        return {}
+
+
+def hist_table(cfg=None):
+    """本店全部记录: {kind: {id: {...}}}; 列表接口一次读出来, 别每行读一次文件"""
+    return _hist_load().get(_hist_shop(cfg), {})
+
+
+def hist_for(kind, ids, cfg=None):
+    """{id: {"dry": "12-13 11:20", "ok": "12-13 11:25"}}, 只返回有记录的"""
+    shop = _hist_load().get(_hist_shop(cfg), {}).get(kind, {})
+    return {i: shop[i] for i in ids if i in shop}
+
+
+def hist_done(kind, sn, cfg=None):
+    return bool(hist_for(kind, [sn], cfg).get(sn, {}).get("ok"))
+
+
+def hist_mark(kind, sn, result, dry, cfg=None):
+    """演练成功记 dry, 真提交成功记 ok; 其余结果不记"""
+    if not sn or result not in ("ok", "dry"):
+        return
+    field = "dry" if dry else "ok"
+    with HIST_LOCK:
+        d = _hist_load()
+        rec = d.setdefault(_hist_shop(cfg), {}).setdefault(kind, {}).setdefault(sn, {})
+        rec[field] = time.strftime("%m-%d %H:%M")
+        try:
+            os.makedirs(os.path.dirname(HIST_PATH), exist_ok=True)
+            tmp = HIST_PATH + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as fh:
+                json.dump(d, fh, ensure_ascii=False, indent=1)
+            os.replace(tmp, HIST_PATH)
+        except Exception as e:
+            push_log("  处理记录没写上: " + str(e)[:80])
+
+
+def clean_old_shots(days=None):
+    """_tmp 里的截图带买家信息: 超过 N 天的删掉(只删 _tmp 第一层的图片, 不碰子目录和其它文件)"""
+    if days is None:
+        try:
+            days = int(str(read_ini().get("账号", {}).get("shot_keep_days", "7")).strip() or 7)
+        except Exception:
+            days = 7
+    if days <= 0:
+        return 0
+    tmp = os.path.join(ROOT, "_tmp")
+    cut = time.time() - days * 86400
+    n = 0
+    try:
+        for fn in os.listdir(tmp):
+            fp = os.path.join(tmp, fn)
+            if fn.lower().endswith((".png", ".jpg", ".jpeg")) and os.path.isfile(fp) and os.path.getmtime(fp) < cut:
+                try:
+                    os.remove(fp)
+                    n += 1
+                except Exception:
+                    pass
+    except FileNotFoundError:
+        return 0
+    if n:
+        push_log("已清理 _tmp 里 %d 天前的截图 %d 张" % (days, n))
+    return n
+
+
 # ---------------- 配置读写(保留注释, 只改值)
 def read_ini():
     cp = core.new_config_parser()
@@ -367,9 +449,12 @@ def j_appeals(pw):
     ok_rows = [r for r in rows if r["tab"] == "维权申诉"]
     hidden = len(rows) - len(ok_rows)
     STATE["lists"]["appeals"] = ok_rows
+    ht = hist_table(cfg)
     push_log("可申诉列表: 维权申诉 %d 条 (另有 %d 条在极速退款/赔偿/换货队列, 不显示)" % (len(ok_rows), hidden))
     return {"ok": True, "total": len(ok_rows), "hidden": hidden,
-            "rows": [{k: r[k] for k in ("orderSn", "goodsSpec", "tab")} for r in ok_rows]}
+            "rows": [dict({k: r[k] for k in ("orderSn", "goodsSpec", "tab")},
+                          hist={kd: ht.get("appeal_" + kd, {}).get(r["orderSn"], {})
+                                for kd in ("货款申诉", "运费申诉")}) for r in ok_rows]}
 
 
 def j_appeals_run(pw, payload):
@@ -415,6 +500,10 @@ def j_appeals_run(pw, payload):
         if stop_wanted():
             stopped = True
             break
+        if not dry and hist_done("appeal_" + kind, row["orderSn"], cfg):
+            push_log("  %s 之前已提交过%s, 不再重复提交" % (row["orderSn"], kind))
+            results.append({"sn": row["orderSn"], "result": "done_before"})
+            continue
         r = "error"
         try:
             r = core.appeal_one(page, cfg, row["raw"], None if amt == "auto" else _num(amt), dry)
@@ -439,6 +528,7 @@ def j_appeals_run(pw, payload):
             except Exception:
                 pass
         results.append({"sn": row["orderSn"], "result": r if r in ("ok", "dry", "fail", "probe") else "error"})
+        hist_mark("appeal_" + kind, row["orderSn"], r, dry, cfg)
         _lo, _hi = core.parse_delay(payload.get("delay") or cfg["申诉"].get("delay", "2,4"))
         time.sleep(core.random.uniform(_lo, _hi))
     push_log("申诉结束: 成功 %d, 失败 %d%s" % (ok, fail, " (中途停止)" if stopped else ""))
@@ -477,6 +567,7 @@ def j_reviews(pw, payload=None):
     days = (payload or {}).get("days") or cfg.get("举报", {}).get("days") or "90"
     rows = core.fetch_reviews(page, pages, want=want, need=need, days=days)
     STATE["lists"]["reviews"] = rows
+    ht = hist_table(cfg)
     out = []
     for r in rows:
         ds = r.get("descScore")
@@ -493,6 +584,8 @@ def j_reviews(pw, payload=None):
             "comment": str(r.get("comment") or "")[:30],
             "replied": bool(str(r.get("reply") or "").strip()),
             "reported": core.is_reported(r),
+            "hist": {m: ht.get("eval_" + m, {}).get(str(r.get("orderSn") or ""), {})
+                     for m in ("report", "appeal", "reply")},
         })
     push_log("评价过滤: 描述分=%s → %d/%d 条" % (want or "全部", len(out), len(rows)))
     return {"ok": True, "total": len(rows), "rows": out}
@@ -749,9 +842,14 @@ def j_eval_run(pw, payload):
         if stop_wanted():
             stopped = True
             break
+        if not dry and hist_done("eval_" + mode, sn, cfg):
+            push_log("  %s 之前已%s过, 不再重复提交" % (sn, names.get(mode, mode)))
+            results.append({"sn": sn, "result": "done_before"})
+            continue
         try:
             r = eval_action(page, row, o, dry)
             results.append({"sn": sn, "result": r if r in ("ok", "dry", "limit") else "skip"})
+            hist_mark("eval_" + mode, sn, r, dry, cfg)
             if r == "limit":
                 push_log("次数达上限, 停止")
                 break
@@ -835,12 +933,15 @@ def j_finish(pw, payload):
         "reason_goods": payload.get("reason_goods") or sec.get("reason_goods", "非以上申诉原因"),
         "_check_list": {},
     }
+    if not payload.get("dry") and hist_done("appeal_" + kind, sn, cfg):
+        return {"ok": False, "msg": "订单 %s 之前已提交过%s(见处理记录), 这次不再提交" % (sn, kind)}
     # 企图: 如果弹窗里能点售后详情拿额度就算了, 直接按策略填
     try:
         r = core.appeal_fill_submit(page, cfg, item, None if str(cfg["appeal"]["amount"]) == "auto" else _num(cfg["appeal"]["amount"]),
                                     bool(payload.get("dry")), sn, item["goodsSpec"], kind)
     except Exception as e:
         return {"ok": False, "msg": str(e)[:200]}
+    hist_mark("appeal_" + kind, sn, r, bool(payload.get("dry")), cfg)
     return {"ok": True, "result": r}
 
 
@@ -930,6 +1031,7 @@ def j_complaints(pw, payload):
     STATE["login_ok"] = True
     rows = core.collect_complaints(page, (payload or {}).get("pages") or 3)
     STATE["lists"]["complaints"] = rows
+    ht = hist_table(cfg)
     out = []
     for r in rows:
         g = r.get("mmsGoodsInfoVO") or {}
@@ -938,6 +1040,7 @@ def j_complaints(pw, payload):
             "orderSn": str(r.get("orderSn") or ""),
             "goodsName": str(g.get("goodsName") or "")[:40],
             "status": r.get("appealStatus"),
+            "hist": ht.get("complaint", {}).get(str(r.get("ticketSn") or ""), {}),
         })
     return {"ok": True, "total": len(out), "rows": out}
 
@@ -1002,6 +1105,10 @@ def j_complaints_run(pw, payload):
         if not row:
             # 列表里没有(可能已处理/被过滤), 用最小信息继续尝试
             row = {"ticketSn": sn, "orderSn": ""}
+        if not dry and hist_done("complaint", sn, cfg):
+            push_log("  [%d/%d] %s 之前已提交过, 不再重复提交" % (idx, len(order), sn))
+            results.append({"sn": sn, "result": "done_before", "msg": ""})
+            continue
         push_log("  [%d/%d] %s 开始" % (idx, len(order), sn))
         _back_to_list()
         try:
@@ -1018,6 +1125,7 @@ def j_complaints_run(pw, payload):
             fail += 1
         push_log("  [%d/%d] %s -> %s%s" % (idx, len(order), sn, r, (" " + msg) if msg else ""))
         results.append({"sn": sn, "result": r, "msg": msg})
+        hist_mark("complaint", sn, r, dry, cfg)
         _back_to_list()
         _lo, _hi = core.parse_delay(payload.get("delay") or sec.get("delay", "2,4"))
         time.sleep(core.random.uniform(_lo, _hi))
@@ -1240,6 +1348,10 @@ def main():
         migrate_local_secrets()
     except Exception as e:
         print("挪登录信息失败: " + str(e)[:120])
+    try:
+        clean_old_shots()
+    except Exception as e:
+        print("清理旧截图失败: " + str(e)[:120])
     threading.Thread(target=worker, daemon=True).start()
     port = args.port or free_port()
     url = "http://127.0.0.1:%d/" % port
