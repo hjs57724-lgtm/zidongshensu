@@ -2020,9 +2020,24 @@ def run_doctor(cfg):
     return 0
 
 
+def run_pagecheck(cfg):
+    """命令行版「检查申诉页面」: 控制台没开时用. 只读, 不提交"""
+    import page_check
+    with sync_playwright() as pw:
+        ctx, page = open_page(pw, cfg, headed=True)
+        if not check_login(page):
+            say("还没登录: 先运行「1-登录商家后台」扫码, 再来检查")
+            ctx.close()
+            return 1
+        res = page_check.run(page, cfg, os.path.join(ROOT, "导出"), open_forms=True)
+        say("结果文件: 导出\\" + res["name"])
+        ctx.close()
+    return 0
+
+
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("cmd", choices=["login", "appeal", "report", "doctor"])
+    ap.add_argument("cmd", choices=["login", "appeal", "report", "doctor", "pagecheck"])
     ap.add_argument("--config", default=os.path.join(ROOT, "设置.ini"))
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--amount", type=float, default=None)
@@ -2038,6 +2053,8 @@ def main():
         rc = run_login(cfg)
     elif a.cmd == "doctor":
         rc = run_doctor(cfg)
+    elif a.cmd == "pagecheck":
+        rc = run_pagecheck(cfg)
     elif a.cmd == "appeal":
         rc = run_appeal(cfg, a.amount, dry, a.max)
     else:
