@@ -409,6 +409,18 @@ def j_login_check(pw):
     if not mall:
         return {"ok": False, "msg": "拿到 cookie 但店铺信息为空, 可能还没登录成功或 cookie 已失效",
                 "url": url, "pass_id": v[:12] + "..."}
+    with SHOPS_LOCK:
+        data = shops_sync_current()
+        cur = _find(data, data.get("current", ""))
+        if cur and cur.get("mall_id") and str(mall.get("mall_id")) != cur["mall_id"]:
+            # 扫码扫成了另一家店: 不存, 免得这家店的记录被别的店顶掉
+            msg = "扫码登录的是「%s」, 这个位置是「%s」的。要加这家店请点店铺旁边的 ＋" % (
+                mall.get("mall_name") or mall.get("mall_id"), cur.get("name") or cur["mall_id"])
+            push_log(msg)
+            return {"ok": False, "wrong_shop": True, "msg": msg, "url": url}
+        if cur:
+            _note_login(cur, "ok", mall, v)
+            _shops_save(data)
     STATE["login_ok"] = True
     STATE["mall"] = mall
     if STATE.get("saved_pass") != v:
@@ -871,18 +883,25 @@ def j_eval_run(pw, payload):
 
 
 def refresh_shop(quiet=False):
-    """用 ini 里的 PASS_ID 查一次店铺信息, 写回 ini"""
+    """不开浏览器, 用当前店上次登录的 PASS_ID 问一下平台, 写回店名; 失效就标出来"""
     cfg = read_ini()
-    ck = cfg.get("账号", {}).get("cookie", "")
-    pid = ""
-    for part in ck.split(";"):
-        if "PASS_ID=" in part:
-            pid = part.split("PASS_ID=", 1)[1].strip()
+    pid = _pass_of(cfg.get("账号", {}).get("cookie", ""))
     if not pid:
-        return {"ok": False, "msg": "设置.ini 里没有 PASS_ID"}
-    mall = core.probe_mall_http(pid)
-    if not mall:
-        return {"ok": False, "msg": "cookie 可能已失效, 请重新登录"}
+        return {"ok": False, "msg": "这家店还没登录"}
+    st, mall = core.probe_login(pid)
+    with SHOPS_LOCK:
+        data = shops_sync_current()
+        cur = _find(data, data.get("current", ""))
+        if cur and st != "unknown":
+            if st == "ok" and cur.get("mall_id") and str(mall.get("mall_id")) != cur["mall_id"]:
+                st, mall = "dead", None
+            _note_login(cur, st, mall)
+            _shops_save(data)
+    if st == "unknown":
+        return {"ok": False, "msg": "连不上拼多多, 稍后再试"}
+    if st != "ok":
+        STATE["login_ok"] = False
+        return {"ok": False, "dead": True, "msg": "这家店的登录失效了, 请重新扫码登录"}
     patch_ini([("店铺", "name", mall.get("mall_name") or ""),
                ("店铺", "id", str(mall.get("mall_id") or ""))])
     if not quiet:
@@ -947,33 +966,174 @@ def j_finish(pw, payload):
     return {"ok": True, "result": r}
 
 
+# ================= 店铺: 每家店一套独立的浏览器登录(和 AI 客服工作台一样, 只管拼多多) =================
+# 每家店有自己的浏览器资料夹 userdata*, 登录状态存在里面, 重启不丢;
+# 店铺列表存在 _data/店铺.json(不进仓库), 里面记着店名、店铺 ID、上次登录的 PASS_ID 和登录状态.
+SHOPS_PATH = os.path.join(ROOT, "_data", "店铺.json")
+SHOPS_LOCK = threading.RLock()
+ADD_TIMEOUT = 600          # 扫码添加店铺最多等 10 分钟
+CHECK_EVERY = 1800         # 定时核对登录: 30 分钟一次
+_PROFILE_RE = re.compile(r"^userdata[A-Za-z0-9_\-]*$")
+
+
 def list_profiles():
     out = []
     try:
         for d in sorted(os.listdir(ROOT)):
             p = os.path.join(ROOT, d)
-            if os.path.isdir(p) and d.startswith("userdata"):
+            if os.path.isdir(p) and _PROFILE_RE.match(d):
                 out.append(d)
     except Exception:
         pass
     return out
 
 
-def _profile_store():
-    path = os.path.join(ROOT, "_tmp", "profiles.json")
+def _new_id(used):
+    import secrets
+    while True:
+        i = "s" + secrets.token_hex(3)
+        if i not in used:
+            return i
+
+
+def _pass_of(cookie):
+    for part in str(cookie or "").split(";"):
+        if "PASS_ID=" in part:
+            return part.split("PASS_ID=", 1)[1].strip()
+    return ""
+
+
+def _shop(sid, profile, pass_id="", name="", mall_id=""):
+    return {"id": sid, "profile": profile, "pass_id": pass_id, "name": name, "mall_id": str(mall_id or ""),
+            "status": "unknown" if pass_id else "none", "checked_at": 0, "added_at": int(time.time()), "alerted": False}
+
+
+def _shops_migrate():
+    """第一次用: 把以前的档位(userdata 文件夹 + 设置.ini 里当前那家 + _tmp/profiles.json)搬成店铺列表"""
+    cfg = read_ini()
+    acc, shp = cfg.get("账号", {}), cfg.get("店铺", {})
+    cur = acc.get("profile", "userdata") or "userdata"
+    old = {}
     try:
-        with open(path, encoding="utf-8") as fh:
-            return json.load(fh), path
+        with open(os.path.join(ROOT, "_tmp", "profiles.json"), encoding="utf-8") as fh:
+            old = json.load(fh) or {}
     except Exception:
-        return {}, path
+        pass
+    profs = list_profiles()
+    if cur not in profs:
+        profs.insert(0, cur)
+    shops, used, seen_mall = [], set(), {}
+    for p in sorted(profs, key=lambda x: (x != cur, x)):
+        if p == cur:
+            pid, nm, mid = _pass_of(acc.get("cookie", "")), shp.get("name", ""), shp.get("id", "")
+        else:
+            o = old.get(p) or {}
+            pid, nm, mid = _pass_of(o.get("cookie", "")), o.get("name", ""), o.get("id", "")
+        if p != cur and not (pid or nm or mid):
+            # 以前建过但从没登录的空档位: 也列出来, 方便登录或删掉
+            pass
+        if mid and mid in seen_mall:
+            push_log("档位 %s 和 %s 是同一家店(%s), 只保留前一个" % (p, seen_mall[mid], nm or mid))
+            continue
+        sid = _new_id(used)
+        used.add(sid)
+        shops.append(_shop(sid, p, pid, nm, mid))
+        if mid:
+            seen_mall[mid] = p
+    data = {"shops": shops, "current": shops[0]["id"] if shops else ""}
+    _shops_save(data)
+    if shops:
+        push_log("店铺列表已建好: %d 家(从原来的档位搬过来)" % len(shops))
+    return data
 
 
-def j_switch_profile(pw, payload):
-    name = str(payload.get("profile") or "").strip()
-    if not re.match(r"^userdata[A-Za-z0-9_\-]*$", name):
-        return {"ok": False, "msg": "档位名必须以 userdata 开头, 只能含字母数字下划线, 如 userdata_2"}
-    path = os.path.join(ROOT, name)
-    os.makedirs(path, exist_ok=True)
+def _shops_save(data):
+    os.makedirs(os.path.dirname(SHOPS_PATH), exist_ok=True)
+    tmp = SHOPS_PATH + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(data, fh, ensure_ascii=False, indent=1)
+    os.replace(tmp, SHOPS_PATH)
+
+
+def shops_load():
+    with SHOPS_LOCK:
+        try:
+            with open(SHOPS_PATH, encoding="utf-8") as fh:
+                d = json.load(fh)
+            if isinstance(d, dict) and isinstance(d.get("shops"), list):
+                d.setdefault("current", "")
+                return d
+        except FileNotFoundError:
+            return _shops_migrate()
+        except Exception:
+            push_log("_data/店铺.json 读不了, 按原来的档位重建")
+            return _shops_migrate()
+        return _shops_migrate()
+
+
+def _find(data, sid):
+    for s in data["shops"]:
+        if s["id"] == sid:
+            return s
+    return None
+
+
+def shops_sync_current():
+    """设置.ini 里当前店的登录(扫码后写进去的)同步到店铺列表; 列表为准的是档位, ini 为准的是 cookie/店名"""
+    with SHOPS_LOCK:
+        data = shops_load()
+        if STATE.get("adding"):
+            return data     # 正在扫码添加: 设置.ini 暂时指向新浏览器, 等登录成功再进列表
+        cfg = read_ini()
+        acc, shp = cfg.get("账号", {}), cfg.get("店铺", {})
+        prof = acc.get("profile", "userdata") or "userdata"
+        cur = _find(data, data.get("current", ""))
+        if not cur or cur["profile"] != prof:
+            cur = next((s for s in data["shops"] if s["profile"] == prof), None)
+            if not cur:
+                cur = _shop(_new_id({s["id"] for s in data["shops"]}), prof)
+                data["shops"].append(cur)
+            data["current"] = cur["id"]
+        pid = _pass_of(acc.get("cookie", ""))
+        changed = False
+        if pid and pid != cur["pass_id"]:
+            cur["pass_id"], cur["status"], cur["alerted"] = pid, "unknown", False
+            changed = True
+        if not pid and cur["pass_id"] and cur["status"] != "dead":
+            cur["pass_id"], cur["status"] = "", "none"
+            changed = True
+        for k, v in (("name", shp.get("name", "")), ("mall_id", str(shp.get("id", "") or ""))):
+            if v and cur.get(k) != v:
+                cur[k] = v
+                changed = True
+        if changed or not os.path.exists(SHOPS_PATH):
+            _shops_save(data)
+        return data
+
+
+def shops_public(data=None):
+    """给界面看的店铺列表: 不带 PASS_ID"""
+    data = data or shops_sync_current()
+    out = []
+    for s in data["shops"]:
+        out.append({"id": s["id"], "name": s.get("name") or "", "mall_id": s.get("mall_id") or "",
+                    "profile": s["profile"], "status": s.get("status") or "none",
+                    "checked_at": s.get("checked_at") or 0,
+                    "current": s["id"] == data.get("current") and not STATE.get("adding")})
+    return out
+
+
+def _set_current(data, s):
+    """切到某家店: 设置.ini 里的档位 / cookie / 店名都换成它的"""
+    data["current"] = s["id"]
+    _shops_save(data)
+    patch_ini([("账号", "profile", s["profile"]),
+               ("账号", "cookie", ("PASS_ID=" + s["pass_id"]) if s.get("pass_id") else ""),
+               ("店铺", "name", s.get("name") or ""),
+               ("店铺", "id", s.get("mall_id") or "")])
+
+
+def _close_browser():
     try:
         if STATE["ctx"]:
             STATE["ctx"].close()
@@ -981,28 +1141,61 @@ def j_switch_profile(pw, payload):
         pass
     STATE["ctx"] = STATE["page"] = None
     STATE["profile"] = None
+    STATE["login_ok"] = False
 
-    cfg = read_ini()
-    cur = cfg.get("账号", {}).get("profile", "userdata")
-    store, path = _profile_store()
-    store[cur] = {
-        "cookie": cfg.get("账号", {}).get("cookie", ""),
-        "name": cfg.get("店铺", {}).get("name", ""),
-        "id": cfg.get("店铺", {}).get("id", ""),
-    }
-    tgt = store.get(name, {})
-    try:
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, "w", encoding="utf-8") as fh:
-            json.dump(store, fh, ensure_ascii=False, indent=1)
-    except Exception:
-        pass
-    patch_ini([("账号", "profile", name),
-               ("账号", "cookie", tgt.get("cookie", "")),
-               ("店铺", "name", tgt.get("name", "")),
-               ("店铺", "id", tgt.get("id", ""))])
-    push_log("已切换到档位: " + name + ", 正在确认登录态...")
-    # 用该档的浏览器登录态直接探一次(ini 里的 cookie 可能已被清掉)
+
+def _note_login(s, status, mall=None, pass_id=None):
+    s["status"], s["checked_at"] = status, int(time.time())
+    if pass_id is not None:
+        s["pass_id"] = pass_id
+    if status == "ok":
+        s["alerted"] = False
+    if mall:
+        s["name"] = mall.get("mall_name") or s.get("name") or ""
+        s["mall_id"] = str(mall.get("mall_id") or s.get("mall_id") or "")
+
+
+def shops_check(notify_dead=False):
+    """不开浏览器, 拿每家店上次登录的 PASS_ID 去问一下平台还认不认. 网络不通的记成「没核对」, 不当成失效"""
+    with SHOPS_LOCK:
+        data = shops_sync_current()
+        todo = [dict(s) for s in data["shops"]]
+    res = {}
+    for s in todo:
+        res[s["id"]] = core.probe_login(s.get("pass_id")) if s.get("pass_id") else ("none", None)
+    newly_dead = []
+    with SHOPS_LOCK:
+        data = shops_load()
+        for s in data["shops"]:
+            if s["id"] not in res:
+                continue
+            st, mall = res[s["id"]]
+            if st == "unknown":
+                continue
+            if st == "ok" and mall and s.get("mall_id") and str(mall.get("mall_id")) != s["mall_id"]:
+                st = "dead"     # 这个登录已经不是这家店的了
+                mall = None
+            was = s.get("status")
+            _note_login(s, st, mall)
+            if st == "dead" and was != "dead" and not s.get("alerted"):
+                newly_dead.append(s)
+                s["alerted"] = True
+            if s["id"] == data.get("current") and st == "ok" and mall:
+                patch_ini([("店铺", "name", s["name"]), ("店铺", "id", s["mall_id"])])
+        _shops_save(data)
+        cur = _find(data, data.get("current", ""))
+        if cur and cur["status"] == "dead":
+            STATE["login_ok"] = False
+    for s in newly_dead:
+        push_log("店铺「%s」登录失效了, 要重新扫码登录" % (s.get("name") or s["profile"]))
+    if notify_dead and newly_dead:
+        notify("【自动申诉】这些店铺的登录失效了，要在工作台点店铺「重新扫码登录」：\n" +
+               "\n".join("· " + (s.get("name") or s["profile"]) for s in newly_dead))
+    return {"ok": True, "shops": shops_public(data), "dead": [s.get("name") or s["profile"] for s in newly_dead]}
+
+
+def _probe_open_browser(pw):
+    """当前店的浏览器里看一眼: 拿到 PASS_ID 和店铺信息就算登录着"""
     mall, ck = None, ""
     try:
         page = ensure_page(pw, read_ini())
@@ -1013,16 +1206,179 @@ def j_switch_profile(pw, payload):
         mall = core.probe_mall(page, ck or None)
     except Exception as e:
         push_log("  登录态探测失败: " + str(e)[:80])
-    if mall and ck:
-        patch_ini([("账号", "cookie", "PASS_ID=" + ck),
-                   ("店铺", "name", mall.get("mall_name") or ""),
-                   ("店铺", "id", str(mall.get("mall_id") or ""))])
-        STATE["login_ok"] = True
-        push_log("档位 %s 已就绪: %s (mall_id=%s)" % (name, mall.get("mall_name"), mall.get("mall_id")))
-        return {"ok": True, "profile": name, "logged_in": True, "mall": mall,
-                "profiles": list_profiles()}
-    push_log("档位 %s 还没登录, 请点「登录商家后台」扫码" % name)
-    return {"ok": True, "profile": name, "logged_in": False, "profiles": list_profiles()}
+    return mall, ck
+
+
+def j_shop_switch(pw, payload):
+    sid = str(payload.get("id") or "")
+    if STATE.get("adding"):
+        return {"ok": False, "msg": "正在扫码添加店铺, 先登录完或取消"}
+    with SHOPS_LOCK:
+        data = shops_sync_current()
+        s = _find(data, sid)
+        if not s:
+            return {"ok": False, "msg": "没有这家店"}
+        _close_browser()
+        _set_current(data, s)
+    label = s.get("name") or s["profile"]
+    push_log("已切换到店铺: %s, 正在确认登录..." % label)
+    mall, ck = _probe_open_browser(pw)
+    with SHOPS_LOCK:
+        data = shops_load()
+        s = _find(data, sid)
+        if mall and ck and s.get("mall_id") and str(mall.get("mall_id")) != s["mall_id"]:
+            push_log("这个浏览器里登录的是「%s」, 不是「%s」" % (mall.get("mall_name"), label))
+            _note_login(s, "dead")
+            _shops_save(data)
+            return {"ok": True, "id": sid, "logged_in": False, "wrong_shop": mall.get("mall_name") or ""}
+        if mall and ck:
+            _note_login(s, "ok", mall, ck)
+            _set_current(data, s)
+            STATE["login_ok"] = True
+            push_log("店铺「%s」已就绪 (mall_id=%s)" % (s["name"], s["mall_id"]))
+            return {"ok": True, "id": sid, "logged_in": True, "mall": mall}
+        _note_login(s, "dead" if s.get("pass_id") else "none")
+        _shops_save(data)
+    push_log("店铺「%s」需要扫码登录" % label)
+    return {"ok": True, "id": sid, "logged_in": False}
+
+
+def j_shop_add(pw):
+    if STATE.get("adding"):
+        return {"ok": True, "already": True}
+    with SHOPS_LOCK:
+        data = shops_sync_current()
+        sid = _new_id({s["id"] for s in data["shops"]})
+        prof = "userdata_" + sid
+        STATE["adding"] = {"id": sid, "profile": prof, "prev": data.get("current", ""), "started": time.time()}
+        _close_browser()
+        patch_ini([("账号", "profile", prof), ("账号", "cookie", ""), ("店铺", "name", ""), ("店铺", "id", "")])
+    push_log("添加店铺: 正在打开一个新的浏览器(独立登录), 请用拼多多商家版 App 扫码")
+    try:
+        page = ensure_page(pw, read_ini())
+        page.goto(core.BASE + "/login", wait_until="domcontentloaded")
+    except Exception as e:
+        _add_abort()
+        return {"ok": False, "msg": "浏览器没能打开: " + str(e)[:120]}
+    return {"ok": True, "id": sid}
+
+
+def _add_abort():
+    """取消添加: 关掉新浏览器, 删掉刚建的空资料夹, 切回原来的店"""
+    ad = STATE.pop("adding", None)
+    if not ad:
+        return
+    _close_browser()
+    with SHOPS_LOCK:
+        data = shops_load()
+        if not any(s["profile"] == ad["profile"] for s in data["shops"]):
+            _rm_profile(ad["profile"])
+        prev = _find(data, ad["prev"]) or (data["shops"][0] if data["shops"] else None)
+        if prev:
+            _set_current(data, prev)
+
+
+def _rm_profile(prof):
+    import shutil
+    if not _PROFILE_RE.match(prof or "") or prof == "userdata":
+        return False
+    path = os.path.realpath(os.path.join(ROOT, prof))
+    if os.path.dirname(path) != os.path.realpath(ROOT) or not os.path.isdir(path):
+        return False
+    for _ in range(3):
+        try:
+            shutil.rmtree(path)
+            return True
+        except Exception:
+            time.sleep(0.5)
+    push_log("浏览器资料夹 %s 没删掉(可能还被占用), 可以以后手动删" % prof)
+    return False
+
+
+def j_shop_add_check(pw):
+    ad = STATE.get("adding")
+    if not ad:
+        return {"ok": False, "gone": True, "msg": "没有在添加店铺"}
+    if time.time() - ad["started"] > ADD_TIMEOUT:
+        _add_abort()
+        push_log("10 分钟内没检测到登录, 已取消添加店铺")
+        return {"ok": False, "gone": True, "timeout": True, "msg": "10 分钟内没检测到登录, 已取消添加"}
+    if not STATE["ctx"]:
+        _add_abort()
+        return {"ok": False, "gone": True, "msg": "登录浏览器被关掉了, 已取消添加"}
+    ck = [c for c in STATE["ctx"].cookies() if c["name"] == "PASS_ID"]
+    if not ck:
+        return {"ok": False, "msg": "等你扫码"}
+    v = ck[0]["value"]
+    mall = core.probe_mall(STATE["page"], v)
+    if not mall:
+        return {"ok": False, "msg": "等你扫码"}
+    with SHOPS_LOCK:
+        data = shops_load()
+        mid = str(mall.get("mall_id") or "")
+        dup = next((s for s in data["shops"] if mid and s.get("mall_id") == mid), None)
+        if dup:
+            old = dup["profile"]
+            dup["profile"] = ad["profile"]      # 这家店已经在列表里: 换成刚登录好的这个浏览器
+            s = dup
+            push_log("「%s」已经在列表里了, 已换成刚扫码的这次登录(原来的浏览器资料夹 %s 不再用)" % (mall.get("mall_name"), old))
+        else:
+            s = _shop(ad["id"], ad["profile"])
+            data["shops"].append(s)
+        _note_login(s, "ok", mall, v)
+        _set_current(data, s)
+    STATE.pop("adding", None)
+    STATE["login_ok"] = True
+    STATE["mall"] = mall
+    push_log("店铺已添加: %s (mall_id=%s)" % (mall.get("mall_name"), mall.get("mall_id")))
+    try:
+        STATE["page"].goto(core.BASE + "/home", wait_until="domcontentloaded")
+    except Exception:
+        pass
+    return {"ok": True, "dup": bool(dup), "shop": {"id": s["id"], "name": s["name"], "mall_id": s["mall_id"]}}
+
+
+def j_shop_add_cancel(pw):
+    if not STATE.get("adding"):
+        return {"ok": True}
+    _add_abort()
+    push_log("已取消添加店铺")
+    return {"ok": True}
+
+
+def j_shop_relogin(pw, payload):
+    """登录失效的店: 切到它并打开它自己的浏览器登录页"""
+    sid = str(payload.get("id") or "")
+    if STATE.get("adding"):
+        return {"ok": False, "msg": "正在扫码添加店铺, 先登录完或取消"}
+    with SHOPS_LOCK:
+        data = shops_sync_current()
+        s = _find(data, sid)
+        if not s:
+            return {"ok": False, "msg": "没有这家店"}
+        if data.get("current") != sid:
+            _close_browser()
+            _set_current(data, s)
+    j_login(pw)
+    return {"ok": True, "id": sid}
+
+
+def shop_delete(payload):
+    sid = str(payload.get("id") or "")
+    with SHOPS_LOCK:
+        data = shops_sync_current()
+        s = _find(data, sid)
+        if not s:
+            return {"ok": False, "msg": "没有这家店"}
+        if sid == data.get("current"):
+            return {"ok": False, "msg": "这是正在用的店, 先切到别的店再删"}
+        data["shops"] = [x for x in data["shops"] if x["id"] != sid]
+        _shops_save(data)
+    gone = False
+    if payload.get("remove_login") and not any(x["profile"] == s["profile"] for x in data["shops"]):
+        gone = _rm_profile(s["profile"])
+    push_log("已从列表删掉店铺「%s」%s" % (s.get("name") or s["profile"], ", 浏览器登录也删了" if gone else ""))
+    return {"ok": True, "removed_login": gone}
 
 
 def j_complaints(pw, payload):
@@ -1597,7 +1953,7 @@ def watch_reviews(pw):
 
 
 def _idle():
-    return (not STATE.get("busy") and JOBS.empty()
+    return (not STATE.get("busy") and JOBS.empty() and not STATE.get("adding")
             and time.time() - STATE.get("last_ui", 0) > IDLE_SECONDS)
 
 
@@ -1643,6 +1999,14 @@ def sched_tick(now=None):
             finally:
                 STATE["sched"] = ""
             ran.append("watch")
+    # 店铺登录: 30 分钟核对一次(不开浏览器), 新掉线的发提醒
+    if time.time() - STATE.get("last_shop_check", 0) >= CHECK_EVERY and not STATE.get("adding"):
+        STATE["last_shop_check"] = time.time()
+        try:
+            shops_check(notify_dead=True)
+        except Exception as e:
+            push_log("核对店铺登录失败: " + str(e)[:100])
+        ran.append("shops")
     return ran
 
 
@@ -1719,12 +2083,21 @@ class H(BaseHTTPRequestHandler):
                 nxt = LOG[-1]["i"] if LOG else 0
             return self._send(200, {"items": items, "next": nxt})
         if self.path.startswith("/api/state"):
+            try:
+                shops = shops_public()
+            except Exception as e:
+                push_log("店铺列表读不了: " + str(e)[:100])
+                shops = []
             cfg = read_ini()
             ck = cfg.get("账号", {}).get("cookie", "")
+            cur = next((s for s in shops if s["current"]), None)
+            dead = bool(cur and cur["status"] == "dead")
             return self._send(200, {
-                "logged_in": bool(ck) or bool(STATE.get("login_ok")),
+                "logged_in": (bool(ck) or bool(STATE.get("login_ok"))) and not dead,
+                "login_dead": dead,
                 "browser_open": STATE["page"] is not None,
-                "profiles": list_profiles(),
+                "shops": shops,
+                "adding": bool(STATE.get("adding")),
                 "last_error": STATE.get("last_error", ""),
                 "sniff": bool(STATE.get("sniff")),
                 "profile": cfg.get("账号", {}).get("profile", "userdata"),
@@ -1749,7 +2122,8 @@ class H(BaseHTTPRequestHandler):
             payload = {}
         p = self.path
         if p not in ("/api/sched/status", "/api/hist", "/api/templates", "/api/save", "/api/sched/save",
-                     "/api/notify/test", "/api/hist/export", "/api/hist/reveal", "/api/sniff"):
+                     "/api/notify/test", "/api/hist/export", "/api/hist/reveal", "/api/sniff",
+                     "/api/shops/check", "/api/shops/delete", "/api/shops/add/check"):
             STATE["last_ui"] = time.time()   # 定时任务看这个: 你刚在用浏览器就先不插队
 
         if p == "/api/login":
@@ -1829,8 +2203,22 @@ class H(BaseHTTPRequestHandler):
             return self._send(200, reply(lambda pw: j_eval_run(pw, payload)))
         if p == "/api/shop/refresh":
             return self._send(200, refresh_shop())
-        if p == "/api/profile/switch":
-            return self._send(200, reply(lambda pw: j_switch_profile(pw, payload)))
+        if p == "/api/shops/switch":
+            return self._send(200, reply(lambda pw: j_shop_switch(pw, payload)))
+        if p == "/api/shops/add":
+            return self._send(200, reply(j_shop_add))
+        if p == "/api/shops/add/check":
+            return self._send(200, reply(j_shop_add_check))
+        if p == "/api/shops/add/cancel":
+            return self._send(200, reply(j_shop_add_cancel))
+        if p == "/api/shops/relogin":
+            return self._send(200, reply(lambda pw: j_shop_relogin(pw, payload)))
+        if p == "/api/shops/check":
+            return self._send(200, shops_check())
+        if p == "/api/shops/delete":
+            if STATE.get("busy"):
+                return self._send(200, {"ok": False, "msg": "正在执行, 等它跑完再删"})
+            return self._send(200, shop_delete(payload))
         if p == "/api/complaints/list":
             return self._send(200, reply(lambda pw: j_complaints(pw, payload)))
         if p == "/api/complaints/run":
@@ -1951,7 +2339,13 @@ def main():
     except Exception:
         pass
     push_log("控制台已启动: " + url)
-    threading.Thread(target=lambda: refresh_shop(quiet=True), daemon=True).start()
+    def _startup_check():
+        STATE["last_shop_check"] = time.time()
+        try:
+            shops_check()
+        except Exception as e:
+            push_log("核对店铺登录失败: " + str(e)[:100])
+    threading.Thread(target=_startup_check, daemon=True).start()
     print("=" * 52)
     print(" 飞鸟复刻 控制台:  " + url)
     print(" 关闭本窗口即退出")

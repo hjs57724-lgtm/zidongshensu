@@ -534,9 +534,12 @@ def probe_mall(page, pass_id=None):
     return {"mall_id": res.get("mall_id"), "mall_name": res.get("mall_name") or ""}
 
 
-def probe_mall_http(pass_id):
-    """只带 Cookie 直接查店铺信息(原版同款 GET), 不需要浏览器"""
+def probe_login(pass_id):
+    """只带 Cookie 查一次店铺信息, 不需要浏览器.
+    返回 (状态, 店铺): ok = 登录有效; dead = 平台说没登录 / 失效; unknown = 网络不通, 不知道"""
     import urllib.request
+    if not pass_id:
+        return "dead", None
     try:
         req = urllib.request.Request(
             BASE + "/earth/api/mallInfo/commonMallInfo",
@@ -546,12 +549,17 @@ def probe_mall_http(pass_id):
             data = json.loads(r.read().decode("utf-8", "replace"))
     except Exception as e:
         say("[MALL] http 探测失败:", str(e)[:100])
-        return None
+        return "unknown", None
     res = (data or {}).get("result") or {}
     if not res.get("mall_id"):
         say("[MALL] http 未取到店铺:", json.dumps(data, ensure_ascii=False)[:160])
-        return None
-    return {"mall_id": res.get("mall_id"), "mall_name": res.get("mall_name") or ""}
+        return "dead", None
+    return "ok", {"mall_id": res.get("mall_id"), "mall_name": res.get("mall_name") or ""}
+
+
+def probe_mall_http(pass_id):
+    """只带 Cookie 直接查店铺信息(原版同款 GET), 不需要浏览器"""
+    return probe_login(pass_id)[1]
 
 
 IMG_MIME = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".webp": "image/webp"}
