@@ -54,6 +54,7 @@ nav{padding:10px 8px 4px}
 .shop .st{font-size:11.5px;color:var(--dim);display:flex;align-items:center;gap:5px}
 .shop .st i{width:6px;height:6px;border-radius:50%;background:#c4c8d0;display:inline-block}
 .shop .st.ok i{background:var(--green)} .shop .st.no{color:var(--red)} .shop .st.no i{background:var(--red)}
+.shop.dead .nm{color:var(--red)}
 
 main{flex:1;min-width:0;display:flex;flex-direction:column}
 .bar{display:none;align-items:center;gap:10px;padding:9px 20px;font-size:13px;border-bottom:1px solid var(--line)}
@@ -116,6 +117,7 @@ button:focus-visible{outline:2px solid rgba(47,107,237,.55);outline-offset:2px}
 .c-txt{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .c-txt .sub{display:block;color:var(--dim);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .c-st{width:96px;flex:0 0 96px;text-align:right}
+.c-act{width:300px;flex:0 0 300px}
 .c-star{width:78px;flex:0 0 78px;color:#e8a317;letter-spacing:1px;font-size:13px}
 .row.head .c-star{color:var(--dim);letter-spacing:0;font-size:12px}
 .pill{display:inline-block;height:22px;line-height:22px;padding:0 9px;border-radius:6px;font-size:12px;background:#f2f3f5;color:var(--fg2);white-space:nowrap}
@@ -220,12 +222,12 @@ details.adv summary{cursor:pointer;color:var(--dim);font-size:12.5px}
     <nav id="nav"></nav>
     <div class="sep"></div>
     <div class="shops">
-      <div class="hd">店铺档位<button class="plus" id="btnAddProfile" title="新建一个档位，用来登录另一家店"><svg class="i" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button></div>
+      <div class="hd">店铺<button class="plus" id="btnAddProfile" title="扫码添加一家拼多多店铺"><svg class="i" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button></div>
       <div id="shopList"></div>
     </div>
   </aside>
   <main>
-    <div class="bar warn" id="loginBar"><svg class="i" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 8v5M12 16h.01"/></svg><div class="msg">还没登录商家后台。点右上角「登录商家后台」，在弹出的浏览器里扫码，登录后才能刷新列表。</div></div>
+    <div class="bar warn" id="loginBar"><svg class="i" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 8v5M12 16h.01"/></svg><div class="msg" id="loginMsg">还没登录商家后台。点右上角「登录商家后台」，在弹出的浏览器里扫码，登录后才能刷新列表。</div></div>
     <div class="bar run" id="schedBar"><div class="spin"></div><div class="msg" id="schedMsg"></div></div>
     <div class="bar run" id="runBar"><div class="spin"></div><div class="msg"><b id="runTitle">正在执行</b><span id="runLast"></span></div><button class="btn sm" id="btnStop">做完这条就停</button></div>
     <div class="scroll" id="scroll"><div class="page" id="view"></div></div>
@@ -325,6 +327,7 @@ function ask(opts){
     document.addEventListener('keydown', onKey);
     $('mMask').classList.add('show'); $('modal').classList.add('show');
     if(first) first.focus();
+    if(opts.onOpen) opts.onOpen(done);
   });
 }
 function info(title, lines){
@@ -896,14 +899,7 @@ function pageSettings(v){
     post('/api/sniff', {on:!sniffOn}).then(function(d){ if(d.ok){ toast(d.on ? '接口记录器已打开' : '接口记录器已关闭'); loadState(); } });
   }});
   var dl = h('input', {type:'text', id:'sDelay', value:c.delay, style:'width:160px'});
-  v.appendChild(h('div', {cls:'card'}, h('div', {cls:'hd'}, h('h3', {text:'店铺与登录'})), h('div', {cls:'bd'},
-    h('div', {cls:'sum', style:'margin-bottom:14px'},
-      h('span', null, h('b', {text:'当前档位'}), st.profile || 'userdata'),
-      h('span', null, h('b', {text:'店铺'}), (st.mall && st.mall.name) ? st.mall.name + (st.mall.id ? '（#' + st.mall.id + '）' : '') : '还没读到'),
-      h('span', null, h('b', {text:'登录'}), st.logged_in ? '已登录' : '未登录')),
-    h('div', {style:'display:flex;gap:10px'},
-      h('button', {cls:'btn', onclick:refreshShop}, icon('refresh'), '重新读取店铺信息'),
-      h('button', {cls:'btn', onclick:addProfile}, '新建档位（登录另一家店）')))));
+  v.appendChild(shopsCard());
   v.appendChild(h('div', {cls:'card'}, h('div', {cls:'hd'}, h('h3', {text:'通用'})), h('div', {cls:'bd'},
     h('div', {cls:'grid'},
       fld('默认操作间隔（秒）', h('div', {cls:'inl'}, dl,
@@ -1179,21 +1175,152 @@ $('btnStop').onclick = function(){
   });
 };
 
-/* ================= 登录 / 店铺 / 档位 ================= */
+/* ================= 登录 / 店铺（每家店一套独立登录，只管拼多多） ================= */
 var COLORS = ['#2f6bed','#a16207','#4d7c0f','#7c3aed','#0e7490','#be185d'];
+var SHOP_ST = {ok:['ok', '在线'], dead:['no', '需要重新登录'], none:['no', '还没登录'], unknown:['', '没核对过']};
+function shopName(s){ return s.name || (s.profile === 'userdata' ? '默认店铺' : '新店铺（还没登录）'); }
+function curShop(){ var l = (S.state && S.state.shops) || []; for(var i = 0; i < l.length; i++) if(l[i].current) return l[i]; return null; }
 function paintShops(){
   var st = S.state || {}, box = $('shopList'); box.innerHTML = '';
-  var profs = (st.profiles && st.profiles.length) ? st.profiles.slice() : [st.profile || 'userdata'];
-  if(st.profile && profs.indexOf(st.profile) < 0) profs.unshift(st.profile);
-  profs.forEach(function(p, i){
-    var cur = p === st.profile;
-    var name = cur && st.mall && st.mall.name ? st.mall.name : (p === 'userdata' ? '默认档位' : p);
-    var stEl = cur ? h('div', {cls:'st ' + (st.logged_in ? 'ok' : 'no')}, h('i'), (st.logged_in ? '已登录' : '未登录') + ' · 当前')
-                   : h('div', {cls:'st'}, h('i'), '点一下切换');
-    box.appendChild(h('div', {cls:'shop' + (cur ? ' on' : ''), title:cur ? '当前档位 ' + p : '切换到档位 ' + p, onclick:function(){ if(!cur) switchProfile(p); }},
-      h('div', {cls:'av', style:'background:' + COLORS[i % COLORS.length], text:name.slice(0, 1)}),
-      h('div', {style:'min-width:0'}, h('div', {cls:'nm', text:name}), stEl)));
+  var list = st.shops || [];
+  if(!list.length){ box.appendChild(h('div', {cls:'st', style:'padding:6px 10px;font-size:12px;color:var(--dim)', text:'还没有店铺，点 ＋ 扫码添加'})); return; }
+  list.forEach(function(s, i){
+    var cur = s.current, k = SHOP_ST[s.status] || SHOP_ST.unknown;
+    if(cur && s.status === 'unknown' && st.logged_in) k = ['ok', '已登录'];
+    var stEl = h('div', {cls:'st ' + k[0]}, h('i'), k[1] + (cur ? ' · 当前' : ''));
+    box.appendChild(h('div', {cls:'shop' + (cur ? ' on' : '') + (s.status === 'dead' ? ' dead' : ''),
+      title:shopName(s) + (s.mall_id ? '（店铺 ID ' + s.mall_id + '）' : ''),
+      onclick:function(){ shopClick(s); }},
+      h('div', {cls:'av', style:'background:' + COLORS[i % COLORS.length], text:shopName(s).slice(0, 1)}),
+      h('div', {style:'min-width:0'}, h('div', {cls:'nm', text:shopName(s)}), stEl)));
   });
+  if(st.adding) box.appendChild(h('div', {cls:'shop on'},
+    h('div', {cls:'av', style:'background:#c4c8d0', text:'＋'}),
+    h('div', {style:'min-width:0'}, h('div', {cls:'nm', text:'正在扫码添加…'}), h('div', {cls:'st'}, h('i'), '登录成功后自动加进来'))));
+}
+function shopClick(s){
+  if(S.busy){ toast('正在执行，等它跑完再切换'); return; }
+  if(s.current){ if(s.status === 'dead' || s.status === 'none') reloginShop(s); return; }
+  var dead = s.status === 'dead' || s.status === 'none';
+  ask({title:'切换到「' + shopName(s) + '」？', cancelValue:false,
+    body:[h('p', {text:'每家店用自己的浏览器和登录，切换后列表会清空，需要重新刷新。'}),
+      dead ? h('p', {text:'这家店' + (s.status === 'dead' ? '的登录已经失效' : '还没登录') + '，切过去后会打开它的登录页，扫码登录就行。'}) : null],
+    buttons:[{text:'取消', value:false}, {text:dead ? '切换并登录' : '切换', cls:'pri', value:true}]}).then(function(ok){
+    if(!ok) return;
+    if(dead) reloginShop(s, true); else doSwitch(s);
+  });
+}
+function doSwitch(s){
+  busy(true, '正在切换到「' + shopName(s) + '」');
+  post('/api/shops/switch', {id:s.id}).then(function(d){
+    busy(false);
+    if(!d.ok){ info('没切换成功', [d.msg || '未知错误']); return; }
+    resetLists();
+    if(d.wrong_shop) info('这家店的登录不对', ['这家店的浏览器里现在登录的是「' + d.wrong_shop + '」。点左边这家店，重新扫码登录它自己的账号。']);
+    else toast(d.logged_in ? '已切到 ' + (d.mall && d.mall.mall_name || shopName(s)) : '已切到 ' + shopName(s) + '，这家店需要扫码登录');
+    loadState().then(function(){ renderNav(); render(); });
+  });
+}
+function waitLogin(onOk, label){
+  var b = $('btnLogin'), n = 0;
+  b.disabled = true; b.textContent = '去浏览器里扫码…';
+  var timer = setInterval(function(){
+    post('/api/login/check').then(function(d){
+      if(d.ok){ clearInterval(timer); b.disabled = false; toast('登录成功' + (d.mall && d.mall.mall_name ? '：' + d.mall.mall_name : '')); loadState(); if(onOk) onOk(d); return; }
+      if(d.wrong_shop){ clearInterval(timer); b.disabled = false; loadState(); info('扫码登录的不是这家店', [d.msg]); return; }
+      if(++n > 60){ clearInterval(timer); b.disabled = false; loadState();
+        info('还没检测到登录', ['浏览器已经打开了，扫码登录后再点一次' + (label || '「登录商家后台」') + '。']); }
+    }).catch(function(){});
+  }, 2000);
+}
+function reloginShop(s, switching){
+  if(S.busy){ toast('正在执行，等它跑完'); return; }
+  busy(true, '正在打开「' + shopName(s) + '」的登录页');
+  post('/api/shops/relogin', {id:s.id}).then(function(d){
+    busy(false);
+    if(!d.ok){ info('打不开登录页', [d.msg || '未知错误']); return; }
+    if(switching) resetLists();
+    toast('在弹出的浏览器里用拼多多商家版 App 扫码');
+    loadState().then(function(){ renderNav(); render(); });
+    waitLogin(null, '这家店');
+  });
+}
+function addShop(){
+  if(S.busy){ toast('正在执行，等它跑完再添加'); return; }
+  if(S.state && S.state.adding){ toast('正在添加店铺，先扫码或取消'); return; }
+  busy(true, '正在打开新的登录浏览器');
+  post('/api/shops/add').then(function(d){
+    busy(false);
+    if(!d.ok){ info('没能开始添加', [d.msg || '未知错误']); loadState(); return; }
+    resetLists(); loadState();
+    var msg = h('p', {cls:'sub', text:'等你扫码…'}), timer = null, closer = null, finished = false;
+    ask({title:'扫码添加店铺', cancelValue:'cancel',
+      body:[h('p', {text:'已经为新店打开了一个独立的浏览器窗口。用拼多多商家版 App 扫码登录，登录成功后会自动加到左边的店铺列表。'}),
+        h('p', {text:'每家店的登录分开保存，重启也还在。10 分钟内没登录会自动取消。'}), msg],
+      buttons:[{text:'取消添加', value:'cancel'}],
+      onOpen:function(done){ closer = done; }}).then(function(v){
+      clearInterval(timer);
+      if(finished) return;
+      post('/api/shops/add/cancel').then(function(){ toast('已取消添加'); loadState().then(function(){ renderNav(); render(); }); });
+    });
+    timer = setInterval(function(){
+      post('/api/shops/add/check').then(function(r){
+        if(r.ok){
+          finished = true; clearInterval(timer); if(closer) closer(true);
+          toast(r.dup ? '「' + r.shop.name + '」已经在列表里，已换成这次的登录' : '已添加：' + r.shop.name);
+          loadState().then(function(){ renderNav(); render(); });
+        } else if(r.gone){
+          finished = true; clearInterval(timer); if(closer) closer(true);
+          info('没添加成功', [r.msg || '已取消']); loadState().then(function(){ renderNav(); render(); });
+        }
+      }).catch(function(){});
+    }, 2000);
+  });
+}
+function checkShops(){
+  toast('正在核对每家店的登录…');
+  return post('/api/shops/check').then(function(d){
+    loadState().then(function(){ if(S.page === 'settings') render(); });
+    if(d.dead && d.dead.length) info('有店铺掉线了', ['这些店的登录失效了：' + d.dead.join('、') + '。点左边这家店重新扫码登录。']);
+    else toast('核对完了');
+  });
+}
+function deleteShop(s){
+  var rm = h('input', {type:'checkbox', id:'xRmLogin', checked:true});
+  ask({title:'删掉「' + shopName(s) + '」？', cancelValue:false,
+    body:[h('p', {text:'只是从这个工作台里删掉，拼多多那边的店铺不受影响。处理记录会留着，以后扫码加回来还能看到。'}),
+      h('label', {cls:'ck'}, rm, '同时删掉这家店在本机的浏览器登录')],
+    buttons:[{text:'取消', value:false}, {text:'删掉', cls:'dng', value:true}]}).then(function(ok){
+    if(!ok) return;
+    post('/api/shops/delete', {id:s.id, remove_login:rm.checked}).then(function(d){
+      if(!d.ok){ info('没删掉', [d.msg || '未知错误']); return; }
+      toast('已删掉「' + shopName(s) + '」'); loadState().then(function(){ if(S.page === 'settings') render(); });
+    });
+  });
+}
+function shopsCard(){
+  var st = S.state || {}, list = st.shops || [];
+  var body = h('div', {cls:'list'});
+  body.appendChild(h('div', {cls:'row head'}, h('div', {cls:'c-txt', text:'店铺'}), h('div', {cls:'c-st', text:'登录'}), h('div', {cls:'c-act', text:''})));
+  list.forEach(function(s){
+    var k = SHOP_ST[s.status] || SHOP_ST.unknown;
+    var when = s.checked_at ? new Date(s.checked_at * 1000) : null;
+    var whenTxt = when ? '核对于 ' + (when.getMonth() + 1) + '-' + when.getDate() + ' ' + ('0' + when.getHours()).slice(-2) + ':' + ('0' + when.getMinutes()).slice(-2) : '';
+    body.appendChild(h('div', {cls:'row'},
+      h('div', {cls:'c-txt'}, h('b', {text:shopName(s)}), s.current ? h('span', {cls:'pill', style:'margin-left:8px', text:'当前'}) : null,
+        h('span', {cls:'sub', text:(s.mall_id ? '店铺 ID ' + s.mall_id : '还没读到店铺 ID') + (whenTxt ? ' · ' + whenTxt : '')})),
+      h('div', {cls:'c-st'}, h('span', {cls:'pill ' + (k[0] === 'ok' ? 'ok' : (k[0] === 'no' ? 'no' : '')), text:k[1]})),
+      h('div', {cls:'c-act', style:'display:flex;gap:6px;justify-content:flex-end'},
+        s.current ? null : h('button', {cls:'btn sm', onclick:function(){ shopClick(s); }}, '切换'),
+        h('button', {cls:'btn sm', onclick:function(){ reloginShop(s, !s.current); }}, '重新扫码登录'),
+        s.current ? null : h('button', {cls:'btn sm', onclick:function(){ deleteShop(s); }}, '删除'))));
+  });
+  return h('div', {cls:'card'}, h('div', {cls:'hd'}, h('h3', {text:'店铺与登录'}),
+      h('span', {cls:'sub', style:'margin-left:10px', text:'每家店一套独立的浏览器登录，重启不丢；每 30 分钟核对一次，掉线会提醒'})),
+    h('div', {cls:'bd'}, body,
+      h('div', {style:'display:flex;gap:10px;margin-top:12px'},
+        h('button', {cls:'btn pri', onclick:addShop}, '扫码添加店铺'),
+        h('button', {cls:'btn', onclick:checkShops}, icon('refresh'), '核对全部登录'))));
 }
 function loadState(){
   return fetch('/api/state').then(function(r){ return r.json(); }).then(function(st){
@@ -1202,19 +1329,22 @@ function loadState(){
     var sb = $('schedBar'); if(sb){ sb.classList.toggle('show', !!st.sched); $('schedMsg').textContent = st.sched ? '定时任务正在跑：' + st.sched + '（只演练 / 只读，不提交）。这时点按钮会排在它后面。' : ''; }
     var ok = !!st.logged_in;
     var c = $('cLogin'); c.className = 'chip ' + (ok ? 'ok' : 'no'); c.innerHTML = '';
-    add(c, [h('span', {cls:'dot'}), h('span', {text:ok ? '已登录商家后台' : '未登录'})]);
+    add(c, [h('span', {cls:'dot'}), h('span', {text:ok ? '已登录商家后台' : (st.login_dead ? '登录失效了' : '未登录')})]);
     $('cShopName').textContent = (st.mall && st.mall.name) ? st.mall.name : '还没读到';
     $('loginBar').classList.toggle('show', !(ok && st.mall && st.mall.name));
+    $('loginMsg').textContent = st.login_dead ? '这家店的登录失效了（可能在别处登录被挤下线，或太久没用）。点右上角「重新扫码登录」，登录后会自动保存。'
+      : '还没登录商家后台。点右上角「登录商家后台」，在弹出的浏览器里扫码，登录后才能刷新列表。';
     var bl = $('btnLogin');
-    if(!bl.disabled) bl.textContent = (ok && st.mall && st.mall.name) ? '重新扫码登录' : (st.browser_open ? '浏览器已打开，去扫码' : '登录商家后台');
+    if(!bl.disabled) bl.textContent = ((ok && st.mall && st.mall.name) || st.login_dead) ? '重新扫码登录' : (st.browser_open ? '浏览器已打开，去扫码' : '登录商家后台');
     paintShops();
-    if(S.page === 'settings' && !document.querySelector('#sDelay:focus')) render();
+    if(S.page === 'settings' && !document.querySelector('#sDelay:focus') && !$('modal').classList.contains('show')) render();
   }).catch(function(){
     var c = $('cLogin'); c.className = 'chip no'; c.innerHTML = ''; add(c, [h('span', {cls:'dot'}), h('span', {text:'连不上本地服务'})]);
   });
 }
 $('btnLogin').onclick = function(){
   var b = this; if(b.disabled) return;
+  if(S.state && S.state.adding){ toast('正在添加店铺，先扫码或取消'); return; }
   b.disabled = true; b.textContent = '正在打开浏览器…';
   post('/api/login').then(function(){
     var n = 0, opened = false;
@@ -1226,6 +1356,7 @@ $('btnLogin').onclick = function(){
       }).then(function(d){
         if(!d) return;
         if(d.ok){ clearInterval(timer); b.disabled = false; b.textContent = '登录商家后台'; toast('登录成功' + (d.mall && d.mall.mall_name ? '：' + d.mall.mall_name : '')); loadState(); }
+        else if(d.wrong_shop){ clearInterval(timer); b.disabled = false; loadState(); info('扫码登录的不是这家店', [d.msg]); }
         else if(++n > 60){ clearInterval(timer); b.disabled = false; b.textContent = '登录商家后台';
           info('还没检测到登录', [opened ? '浏览器已经打开了，扫码登录后再点一次「登录商家后台」。' : '浏览器好像没打开，去「运行日志」看看报错。']); }
       }).catch(function(){});
@@ -1242,37 +1373,9 @@ function refreshShop(){
 $('cShop').onclick = refreshShop;
 function resetLists(){
   S.appeals = S.complaints = S.evals = null; S.hidden = 0;
-  S.sel = {appeal:{}, complaint:{}, eval:{}}; S.res = {}; S.dried = {}; S.last = {};
+  S.sel = {appeal:{}, complaint:{}, eval:{}}; S.res = {}; S.dried = {}; S.last = {}; S.hist = null;
 }
-function doSwitch(name){
-  busy(true, '正在切换档位');
-  post('/api/profile/switch', {profile:name}).then(function(d){
-    busy(false);
-    if(!d.ok){ info('没切换成功', [d.msg || '未知错误']); return; }
-    resetLists();
-    toast(d.logged_in ? '已切到 ' + d.profile : '已切到 ' + d.profile + '，点「登录商家后台」登录这家店');
-    loadState(); renderNav(); render();
-  });
-}
-function switchProfile(p){
-  if(S.busy){ toast('正在执行，等它跑完再切换'); return; }
-  ask({title:'切换到档位 ' + p + '？', cancelValue:false, body:[h('p', {text:'一个档位就是一套独立的登录状态，用来管另一家店。切换后列表会清空，需要重新刷新。'})],
-    buttons:[{text:'取消', value:false}, {text:'切换', cls:'pri', value:true}]}).then(function(ok){ if(ok) doSwitch(p); });
-}
-function addProfile(){
-  if(S.busy){ toast('正在执行，等它跑完再新建'); return; }
-  var used = (S.state && S.state.profiles) || [], n = 2;
-  while(used.indexOf('userdata_' + n) >= 0) n++;
-  var inp = h('input', {type:'text', value:'userdata_' + n, style:'width:100%;height:36px;border:1px solid #e7e9ee;border-radius:8px;padding:0 10px;outline:none'});
-  ask({title:'新建档位', cancelValue:null, body:[h('p', {text:'给另一家店建一套独立的登录状态。名字要以 userdata 开头，只能用字母、数字和下划线。'}), inp],
-    buttons:[{text:'取消', value:null}, {text:'新建并切换', cls:'pri', value:'go'}]}).then(function(v){
-    if(!v) return;
-    var name = (inp.value || '').trim();
-    if(!/^userdata\w*$/.test(name)){ info('名字不对', ['要以 userdata 开头，只能用字母、数字和下划线，例如 userdata_2。']); return; }
-    doSwitch(name);
-  });
-}
-$('btnAddProfile').onclick = addProfile;
+$('btnAddProfile').onclick = addShop;
 
 renderNav(); render(); loadState(); setInterval(loadState, 15000);
 </script>
