@@ -952,9 +952,28 @@ function pageSettings(v){
         '例如 2,4 = 每条之间随机等 2~4 秒，最少 1 秒。各页「改设置」里的间隔也是这一项'),
       h('div', {cls:'f'}, h('label', {text:'接口记录器'}), h('div', {cls:'tg'}, sw, h('div', {cls:'help', style:'margin-top:0',
         text:'打开后，刷新列表时会把拼多多接口的请求记进运行日志，用来排查页面改版。平时不用开。'})))))));
+  var pcOpen = h('input', {type:'checkbox', id:'pcOpen', checked:true});
+  v.appendChild(h('div', {cls:'card'}, h('div', {cls:'hd'}, h('h3', {text:'检查申诉页面有没有改版'})), h('div', {cls:'bd'},
+    h('p', {style:'margin:0 0 10px;color:#4a505c', text:'拼多多后台改了页面，自动申诉和举报可能就点不到了。点下面的按钮，会挨个打开售后申诉、负向体验申诉、评价管理这几页，看每一步要找的按钮和输入框还在不在，结果写成一个文本文件。'}),
+    h('p', {style:'margin:0 0 12px;color:#4a505c', text:'只读：不填内容，不点任何提交或确定。文件里订单号、手机号等数字都换成了 9，不记买家名字和评价内容。'}),
+    h('label', {style:'display:flex;gap:8px;align-items:center;margin-bottom:12px'}, pcOpen, '也打开申诉表单和举报弹窗看看（看完就关，不提交）'),
+    h('button', {cls:'btn pri', id:'btnPageCheck', onclick:function(){ pageCheck(pcOpen.checked); }}, '检查申诉页面'))));
   v.appendChild(h('div', {cls:'card'}, h('div', {cls:'hd'}, h('h3', {text:'关于'})), h('div', {cls:'bd'},
     h('div', {cls:'sum'}, h('span', null, h('b', {text:'程序构建时间'}), st.version || '—'),
       h('span', null, h('b', {text:'提示'}), '构建时间不是最新的，关掉窗口重新打开')))));
+}
+
+function pageCheck(openForms){
+  if(S.busy){ toast('有任务在跑，等它做完再检查'); return; }
+  busy(true, '正在检查申诉页面（只读）');
+  post('/api/pagecheck', {open_forms:!!openForms}).then(function(d){
+    busy(false);
+    if(!d.ok){ info('没检查成', [d.msg || '未知错误']); return; }
+    ask({title:d.missing ? '检查完了：有 ' + d.missing + ' 项没找到' : '检查完了：要用的都找到了',
+      body:[h('p', null, '结果在安装目录的 ', h('b', {text:d.folder}), ' 文件夹里：'), h('div', {cls:'box', text:d.name}),
+        h('p', {style:'font-size:12.5px;color:#8a919f', text:d.missing ? '把这个文件发回来，就能看出哪一步要改。' : '页面看起来没变。如果申诉还是失败，也可以把这个文件发回来。'})],
+      cancelValue:false, buttons:[{text:'关闭', value:false}, {text:'打开文件夹', cls:'pri', value:true}]}).then(function(ok){ if(ok) post('/api/hist/reveal', {}); });
+  }).catch(function(){ busy(false); info('没检查成', ['控制台没有回应，看一下运行日志。']); });
 }
 
 /* ---------- 未接入 ---------- */

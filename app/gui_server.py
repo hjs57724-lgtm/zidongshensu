@@ -1463,6 +1463,23 @@ def j_export(payload=None):
     return {"ok": True, "name": name, "folder": "导出", "count": len(rows)}
 
 
+def j_pagecheck(pw, payload):
+    """检查申诉页面有没有改版: 只读, 不提交, 结果写到 导出\\申诉页结构_*.txt"""
+    import page_check
+    cfg = read_ini()
+    page, _ok = _page_ready(pw, cfg)
+    if not _ok:
+        return {"ok": False, "msg": "还没登录: 先点「登录商家后台」扫码, 再来检查"}
+    rcfg = {"report": {"days": cfg.get("举报", {}).get("days", "90"),
+                       "scores": cfg.get("举报", {}).get("scores", "1,2")}}
+    push_log("开始检查申诉页面(只打开看, 不提交)")
+    res = page_check.run(page, rcfg, EXPORT_DIR, open_forms=payload.get("open_forms", True) is not False,
+                         log=push_log)
+    res.pop("path", None)
+    res["folder"] = "导出"
+    return res
+
+
 def reveal_exports():
     """只打开安装目录下固定的「导出」文件夹"""
     os.makedirs(EXPORT_DIR, exist_ok=True)
@@ -1947,6 +1964,8 @@ class H(BaseHTTPRequestHandler):
             if (STATE.get("human") or {}).get("pending"):
                 STATE["human"] = None
             return self._send(200, {"ok": True})
+        if p == "/api/pagecheck":
+            return self._send(200, reply(lambda pw: j_pagecheck(pw, payload)))
         if p == "/api/hist":
             return self._send(200, j_hist(payload))
         if p == "/api/hist/check":
