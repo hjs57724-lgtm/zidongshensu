@@ -1204,6 +1204,7 @@ def collect_appealable(page):
     pred_url = "auncel/mms/appeal/queryCanAppealInfoList"
     items, total = [], 0
     APPEAL_TOTALS.clear()
+    APPEAL_SEEN.clear()
 
     def _is_list(r):
         try:
@@ -1233,12 +1234,14 @@ def collect_appealable(page):
                 say("没有子页签: " + tab)
                 continue
             before = len(items)
+            fresh = True
             try:
                 with page.expect_response(_is_list, timeout=15000) as info:
                     loc.first.click(timeout=6000)
                 items, total = _merge_appeal_items(resp_json(info.value), items, total, tab)
             except PWTimeout:
                 # 有些页签切换不会发请求(缓存), 退化为等待后读当前页
+                fresh = False
                 nap(page, 1500)
             say("页签 %s: +%d 条" % (tab, len(items) - before))
             # 该页签内翻页
@@ -1255,7 +1258,7 @@ def collect_appealable(page):
         except Exception as e:
             say("页签 %s 处理失败: %s" % (tab, str(e)[:60]))
             continue
-        got = sum(1 for x in items if x.get("_tab") == tab)
+        got = APPEAL_SEEN.get(tab, 0) + (0 if fresh else APPEAL_SEEN.get("", 0))
         want = APPEAL_TOTALS.get(tab)
         if want and got < want:
             say("  ! 页签 %s: 页面说有 %d 条, 只读到 %d 条(翻页没翻全, 请用「检查申诉页面」看一下翻页按钮)" % (tab, want, got))
@@ -1275,6 +1278,7 @@ def collect_appealable(page):
 
 
 APPEAL_TOTALS = {}   # 每个页签接口说的总数, 用来核对有没有读全
+APPEAL_SEEN = {}     # 每个页签接口实际给了多少行(同一单两行也算两行)
 
 
 def _merge_appeal_items(data, items, total, tab=""):
@@ -1289,6 +1293,7 @@ def _merge_appeal_items(data, items, total, tab=""):
             APPEAL_TOTALS[tab] = max(APPEAL_TOTALS.get(tab, 0), t)
     if not rows and not items:
         say("列表返回: %s" % json.dumps(data, ensure_ascii=False)[:240])
+    APPEAL_SEEN[tab] = APPEAL_SEEN.get(tab, 0) + len(rows)
     by_sn = {str(x.get("orderSn")): x for x in items}
     for r in rows:
         sn = str(r.get("orderSn") or "")
@@ -1298,6 +1303,10 @@ def _merge_appeal_items(data, items, total, tab=""):
             # 以前这里直接跳过, 结果首屏那一页的单全被当成「其他队列」藏起来了
             if tab and not old.get("_tab"):
                 old["_tab"] = tab
+            # 同一单既能申诉货款又能申诉运费时, 平台可能分两行给: 合成一行, 两种类型都记上
+            more = [t for t in appeal_types(r) if t not in appeal_types(old)]
+            if more:
+                old["_types"] = appeal_types(old) + more
             continue
         try:
             r["_tab"] = tab
@@ -1331,6 +1340,8 @@ def appeal_types(raw):
                 found.add("运费")
 
     walk(raw or {}, 0)
+    for t in (raw or {}).get("_types") or []:
+        found.add(t)
     return [t for t in ("货款", "运费") if t in found]
 
 

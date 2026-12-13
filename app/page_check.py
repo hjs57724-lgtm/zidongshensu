@@ -152,14 +152,22 @@ class Report:
 class ApiSpy:
     """记下页面发出的接口请求(只记路径), 用来对照 RPA 依赖的接口是否还在"""
 
+    KEEP = ("queryCanAppealInfoList", "checkAppeal")   # 这几个接口另外记下返回的结构(打码后)
+
     def __init__(self, page):
-        self.page, self.urls = page, []
+        self.page, self.urls, self.bodies = page, [], {}
         self._fn = self._on
 
     def _on(self, r):
         try:
             if r.request.resource_type in ("xhr", "fetch"):
                 self.urls.append(r.url)
+                for k in self.KEEP:
+                    if k in r.url:
+                        try:
+                            self.bodies.setdefault(k, []).append(r.json())
+                        except Exception:
+                            pass
         except Exception:
             pass
 
@@ -175,6 +183,163 @@ class ApiSpy:
 
     def since(self, i):
         return self.urls[i:]
+
+
+# ---------------- 接口返回的结构: 只记字段名、类型, 和写着「货款 / 运费」的值 ----------------
+def json_shape(o, depth=0, path="", out=None, limit=80):
+    """字段路径 -> 类型. 列表只看第一项. 不记值(值另外用 type_values 看)"""
+    out = [] if out is None else out
+    if len(out) >= limit or depth > 5:
+        return out
+    if isinstance(o, dict):
+        for k, v in list(o.items())[:40]:
+            pth = (path + "." + str(k)) if path else str(k)
+            if isinstance(v, (dict, list)):
+                out.append("%s: %s" % (pth, "对象" if isinstance(v, dict) else "列表(%d)" % len(v)))
+                json_shape(v, depth + 1, pth, out, limit)
+            else:
+                out.append("%s: %s" % (pth, type(v).__name__))
+    elif isinstance(o, list) and o:
+        json_shape(o[0], depth + 1, path + "[0]", out, limit)
+    return out
+
+
+def type_values(o, depth=0, path="", out=None):
+    """找值里写着「货款」「运费」的短字段(只看前 5 条记录, 20 个字以内, 不记买家留言之类的长文字), 值打码后记下"""
+    out = {} if out is None else out
+    if depth > 6 or len(out) > 40:
+        return out
+    if isinstance(o, dict):
+        for k, v in o.items():
+            type_values(v, depth + 1, (path + "." + str(k)) if path else str(k), out)
+    elif isinstance(o, list):
+        for i, v in enumerate(o[:5]):
+            type_values(v, depth + 1, path + "[]", out)
+    elif isinstance(o, str) and len(o) <= 20 and re.search("货款|运费", o):
+        vs = out.setdefault(path, [])
+        m = mask(o, 30)
+        if m not in vs and len(vs) < 6:
+            vs.append(m)
+    return out
+
+
+def note_bodies(rep, spy, key, what):
+    bs = spy.bodies.get(key) or []
+    if not bs:
+        rep.note("%s: 没抓到返回内容" % what)
+        return
+    b = bs[-1]
+    rep.note("%s 的返回结构(只有字段名, 共抓到 %d 次):" % (what, len(bs)))
+    for line in json_shape(b):
+        rep.note("    " + line)
+    tv = type_values(b)
+    if tv:
+        rep.note("%s 里写着货款/运费的字段(打码):" % what)
+        for k, vs in tv.items():
+            rep.note("    %s = %s" % (k, " | ".join(vs)))
+    else:
+        rep.note("%s 里没有哪个值写着「货款」或「运费」" % what)
+    for b in bs:
+        try:
+            r = b.get("result") or {}
+            if "total" in r:
+                rep.note("%s 的 total = %s, 这一页 %s 条" % (what, r.get("total"), len(
+                    r.get("queryCanAppealInfoDetails") or r.get("queryCanAppealInfoList") or r.get("list") or [])))
+        except Exception:
+            pass
+
+
+# 列表的总数文字和翻页控件
+PAGER_JS = r"""() => {
+  const vis = (el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+  const txt = (el) => (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+  const out = {total: [], pager: [], size: [], kinds: []};
+  const w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  while (w.nextNode()) {
+    const t = (w.currentNode.nodeValue || '').trim();
+    if (/共\s*\d+\s*(条|项|个|单)/.test(t) && t.length < 30 && !out.total.includes(t)) out.total.push(t);
+    if (/^(货款|运费)/.test(t) && t.length < 16 && vis(w.currentNode.parentElement) && !out.kinds.includes(t)) out.kinds.push(t);
+  }
+  document.querySelectorAll('[data-testid*=pagination],[class*=pagination i],[class*=pager i]').forEach(e => {
+    if (!vis(e)) return;
+    const k = (e.getAttribute('data-testid') || e.className.toString().slice(0, 40)) +
+      (e.disabled || e.getAttribute('aria-disabled') === 'true' || /disabled/i.test(e.className) ? ' [灰]' : '');
+    if (!out.pager.includes(k) && out.pager.length < 25) out.pager.push(k);
+  });
+  document.querySelectorAll('[data-testid*=pagination] [data-testid*=select],[class*=pagination i] [class*=select i]').forEach(e => {
+    const t = txt(e); if (t && !out.size.includes(t)) out.size.push(t.slice(0, 20)); });
+  return out;
+}"""
+
+
+# 表单逐项描述: 每一栏叫什么、用的什么控件; 另外看 iframe / shadow DOM
+FORM_JS = r"""(rootSel) => {
+  const vis = (el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+  const txt = (el) => (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+  const roots = rootSel ? Array.from(document.querySelectorAll(rootSel)).filter(vis) : [];
+  const root = roots.length ? roots[roots.length - 1] : document.body;
+  const out = {items: [], iframes: [], shadow: 0, files: [], numbers: [], hints: []};
+  let items = Array.from(root.querySelectorAll('[data-testid=beast-core-form-item]'));
+  if (!items.length) items = Array.from(root.querySelectorAll('[class*=form-item i],[class*=formItem i]'));
+  items.slice(0, 20).forEach(it => {
+    if (!vis(it)) return;
+    const lab = it.querySelector('label,[data-testid*=label],[class*=label i]');
+    const ids = {}; it.querySelectorAll('[data-testid]').forEach(e => { const k = e.getAttribute('data-testid'); ids[k] = (ids[k] || 0) + 1; });
+    const ctl = [];
+    it.querySelectorAll('input,textarea,select,[role=combobox],[role=listbox],[role=radio],[role=checkbox],[contenteditable=true]').forEach(e => {
+      const d = e.tagName.toLowerCase() + (e.type ? ':' + e.type : '') + (e.getAttribute('role') ? '[' + e.getAttribute('role') + ']' : '') +
+        (e.readOnly ? '(只读)' : '') + (e.disabled ? '(灰)' : '') + (vis(e) ? '' : '(隐藏)');
+      if (!ctl.includes(d)) ctl.push(d); });
+    const opts = [];
+    it.querySelectorAll('[data-testid=beast-core-checkbox],[data-testid=beast-core-radio],[role=radio],[role=checkbox],label').forEach(e => {
+      const t = txt(e); if (t && t.length < 60 && !opts.includes(t)) opts.push(t); });
+    out.items.push({label: lab ? txt(lab).slice(0, 24) : '', testids: Object.keys(ids).slice(0, 12), controls: ctl.slice(0, 8), options: opts.slice(0, 10),
+      hint: txt(it).slice(0, 80)});
+  });
+  document.querySelectorAll('iframe').forEach(f => {
+    const u = (f.getAttribute('src') || '').split('?')[0]; out.iframes.push((u || '(无地址)').slice(0, 80) + (vis(f) ? '' : ' (隐藏)')); });
+  document.querySelectorAll('*').forEach(e => { if (e.shadowRoot) out.shadow++; });
+  root.querySelectorAll('input[type=file]').forEach(e => out.files.push({testid: e.getAttribute('data-testid') || '',
+    accept: e.getAttribute('accept') || '', multiple: !!e.multiple, visible: vis(e),
+    area: txt(e.closest('[data-testid*=upload],[class*=upload i]') || e.parentElement).slice(0, 40)}));
+  root.querySelectorAll('[data-testid=beast-core-inputNumber-htmlInput],input[type=number],input[inputmode=decimal],input[inputmode=numeric]').forEach(e => out.numbers.push({
+    testid: e.getAttribute('data-testid') || '', type: e.type, placeholder: e.getAttribute('placeholder') || '',
+    max: e.getAttribute('max') || e.getAttribute('aria-valuemax') || '', readonly: e.readOnly, disabled: e.disabled}));
+  const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  while (w.nextNode()) { const t = (w.currentNode.nodeValue || '').trim();
+    if (/最多|最高|上限|可申诉|不超过|金额/.test(t) && t.length < 50 && !out.hints.includes(t)) out.hints.push(t); }
+  return out;
+}"""
+
+
+def note_form(rep, fp, root=None):
+    try:
+        d = fp.evaluate(FORM_JS, root)
+    except Exception as e:
+        rep.note("表单逐项描述没读到: " + str(e)[:60])
+        return
+    rep.note("表单逐项(栏名 | 控件 | data-testid | 可选项):")
+    for it in d.get("items") or []:
+        rep.note("    「%s」 | %s | %s | %s" % (mask(it.get("label"), 24) or "(无栏名)", " ".join(it.get("controls") or []) or "-",
+                                         " ".join(it.get("testids") or []) or "-",
+                                         " / ".join(mask(x, 30) for x in it.get("options") or []) or "-"))
+    if not d.get("items"):
+        rep.note("    (没找到 form-item, 表单可能整个换了写法)")
+    for f in d.get("files") or []:
+        rep.note("传图控件: testid=%s accept=%s 多张=%s 看得见=%s 旁边文字=%s" % (
+            f.get("testid") or "-", f.get("accept") or "-", f.get("multiple"), f.get("visible"), mask(f.get("area"), 40)))
+    if not d.get("files"):
+        rep.note("传图控件: 表单里没有 input[type=file]")
+    for n in d.get("numbers") or []:
+        rep.note("金额框: testid=%s type=%s 提示字=%s max=%s 只读=%s 灰=%s" % (
+            n.get("testid") or "-", n.get("type"), mask(n.get("placeholder"), 20) or "-", n.get("max") or "-",
+            n.get("readonly"), n.get("disabled")))
+    if not d.get("numbers"):
+        rep.note("金额框: 没找到数字输入框")
+    if d.get("hints"):
+        rep.note("金额相关的提示文字: " + " / ".join(mask(x, 40) for x in d["hints"][:6]))
+    rep.note("页面里的 iframe: %s; 用 shadow DOM 的元素: %d 个" % (
+        " / ".join(d.get("iframes") or []) or "没有", d.get("shadow") or 0))
 
 
 def safe_click(loc, why, log=None):
@@ -275,6 +440,15 @@ def check_appeals(page, rep, open_forms, log):
                   "beast-core-button-link")
         rep.api(S, "queryCanAppealInfoList (可申诉列表)", spy.urls, "auncel/mms/appeal/queryCanAppealInfoList")
         rep.snap("首屏", page)
+        try:
+            pg = page.evaluate(PAGER_JS)
+            rep.note("列表上写的总数: " + (" / ".join(pg.get("total") or []) or "没找到「共 N 条」这样的字"))
+            rep.note("翻页控件: " + (" / ".join(pg.get("pager") or []) or "没找到"))
+            if pg.get("size"):
+                rep.note("每页条数选择: " + " / ".join(pg["size"]))
+            rep.note("列表上以「货款/运费」开头的文字(可能是类型页签或筛选): " + (" / ".join(pg.get("kinds") or []) or "没有"))
+        except Exception as e:
+            rep.note("总数和翻页没读到: " + str(e)[:50])
         per_tab = []
         for tab in core.APPEAL_TABS:
             loc = page.get_by_text(re.compile("^" + tab))
@@ -296,11 +470,23 @@ def check_appeals(page, rep, open_forms, log):
                         links.append(t)
             except Exception:
                 pass
-            per_tab.append("「%s」: %d 行, 列表接口%s, 行内按钮 %s" % (
-                tab, page.locator("tbody tr").count(), "有" if got else "没发",
+            try:
+                tot = " / ".join(page.evaluate(PAGER_JS).get("total") or []) or "无"
+            except Exception:
+                tot = "?"
+            nxt = page.locator("[data-testid=beast-core-pagination-next]")
+            nxt_s = "没有"
+            if nxt.count():
+                try:
+                    nxt_s = "灰" if core._pager_disabled(nxt.first) else "能点"
+                except Exception:
+                    nxt_s = "?"
+            per_tab.append("「%s」: %d 行, 总数文字 %s, 下一页 %s, 列表接口%s, 行内按钮 %s" % (
+                tab, page.locator("tbody tr").count(), tot, nxt_s, "有" if got else "没发",
                 "、".join(mask(x, 10) for x in links) or "无"))
         for s in per_tab:
             rep.note(s)
+        note_bodies(rep, spy, "queryCanAppealInfoList", "可申诉列表接口")
 
         # 维权申诉: 售后详情(新标签页) -> 维权申诉 -> 表单
         loc = page.get_by_text(re.compile("^维权申诉"))
@@ -339,6 +525,7 @@ def check_appeals(page, rep, open_forms, log):
                     core.nap(detail, 2500, 0.1)
                     rep.api("点维权申诉", "checkAppeal (可申诉额度)", spy2.since(i), "mercury/appeal/checkAppeal")
                     _form_appeal(detail, rep)
+                    note_bodies(rep, spy2, "checkAppeal", "checkAppeal(可申诉额度)接口")
                 except Exception as e:
                     rep.note("打开维权申诉表单失败: " + str(e)[:60])
                 close_overlays(detail)
@@ -396,8 +583,33 @@ def _form_appeal(fp, rep):
             if w.count():
                 opts = [mask(t, 16) for t in w.first.inner_text().split("\n") if t.strip()][:12]
                 rep.note("申诉原因第一列: " + " / ".join(opts))
-        except Exception:
-            pass
+                # 点开「退货运费」看下面还有没有第二级(点选项只是展开, 不提交)
+                fr = w.first.get_by_text(re.compile("运费"))
+                if fr.count():
+                    safe_click(fr, "原因「%s」(只展开看第二级)" % mask(fr.first.inner_text(), 12))
+                    core.nap(fp, 900, 0.1)
+                    w1 = fp.locator("[data-testid=beast-core-cascader-list-wrapper-1]")
+                    if w1.count() and w1.first.is_visible():
+                        o1 = [mask(t, 20) for t in w1.first.inner_text().split("\n") if t.strip()][:12]
+                        rep.note("「运费」下面还有第二级: " + " / ".join(o1))
+                    else:
+                        rep.note("「运费」下面没有第二级")
+                    try:
+                        rep.note("原因框里现在显示: " + mask(fp.locator("[data-testid=beast-core-cascader-htmlInput]").first.input_value(), 30))
+                    except Exception:
+                        pass
+                    rep.snap("选了运费原因后", fp)
+                else:
+                    rep.note("第一列里没有带「运费」的原因")
+        except Exception as e:
+            rep.note("展开原因列表出错: " + str(e)[:50])
+    else:
+        rep.note("没有级联框, 看看原因是不是改成了单选/下拉:")
+        for kind, arg, what in (("testid", "beast-core-select-htmlInput", "下拉框 select-htmlInput"),
+                                ("testid", "beast-core-radio", "单选 beast-core-radio"),
+                                ("css", "[role=radio]", "单选 role=radio"),
+                                ("css", "[role=combobox]", "下拉 role=combobox")):
+            rep.check(S, what, fp, kind, arg, need=False)
     rep.check(S, "货款原因「非以上申诉原因」", fp, "text", "非以上申诉原因")
     rep.check(S, "运费原因「退货运费」", fp, "text", "退货运费", need=False)
     rep.check(S, "金额输入框 (inputNumber-htmlInput)", fp, "testid", "beast-core-inputNumber-htmlInput")
@@ -409,7 +621,9 @@ def _form_appeal(fp, rep):
     rep.check("提交(这里不点)", "弹窗确定 (modal-ok-button)", fp, "testid", "beast-core-modal-ok-button", need=False)
     if not n and not fp.locator("[data-testid=beast-core-modal-ok-button]").count():
         rep.cur["checks"].append({"step": "提交(这里不点)", "what": "任一提交按钮", "n": 0, "need": True})
+    rep.check(S, "勾选项 (checkbox)", fp, "css", "[data-testid=beast-core-checkbox], [role=checkbox], input[type=checkbox]", need=False)
     rep.snap("表单", fp)
+    note_form(rep, fp, "[data-testid=beast-core-modal-body],[role=dialog]")
     try:
         fp.keyboard.press("Escape")
     except Exception:
