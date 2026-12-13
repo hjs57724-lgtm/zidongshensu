@@ -644,6 +644,16 @@ def say(*a):
 SECTION_ALIASES = {"account": ("账号", "account"), "appeal": ("申诉", "appeal"), "report": ("举报", "report")}
 
 
+# 登录信息(cookie)和店铺名/ID 存在 设置.local.ini(已在 .gitignore, 不进仓库), 不再写进 设置.ini
+LOCAL_KEYS = {("账号", "cookie"), ("店铺", "name"), ("店铺", "id")}
+
+
+def local_ini_path(path):
+    """设置.ini -> 设置.local.ini (同目录)"""
+    base, ext = os.path.splitext(path)
+    return base + ".local" + (ext or ".ini")
+
+
 def new_config_parser():
     """关闭 % 插值: 话术里写「100%」不会让读配置报错"""
     return configparser.ConfigParser(interpolation=None)
@@ -651,7 +661,7 @@ def new_config_parser():
 
 def load_cfg(path):
     cp = new_config_parser()
-    cp.read(path, encoding="utf-8-sig")
+    cp.read([path, local_ini_path(path)], encoding="utf-8-sig")   # 本地文件里的登录信息优先
     out = {}
     for sec, kv in DEFAULTS.items():
         out[sec] = dict(kv)
@@ -661,12 +671,16 @@ def load_cfg(path):
     return out
 
 
+MIN_DELAY = 1.0   # 每条之间至少等 1 秒: 设置里写 0 也按 1 秒算
+
+
 def parse_delay(s):
     try:
         lo, hi = [float(x) for x in str(s).split(",")]
-        return (lo, max(lo, hi))
     except Exception:
         return (2.0, 4.0)
+    lo = max(MIN_DELAY, lo)
+    return (lo, max(lo, hi))
 
 
 def nap(page, ms, jitter=0.4):

@@ -15,6 +15,7 @@ import pdd_ops as core
 from playwright.sync_api import sync_playwright
 
 INI = os.path.join(ROOT, "设置.ini")
+LOCAL_INI = core.local_ini_path(INI)   # 登录 cookie、店铺名/ID 只写这里, 不进仓库
 
 # ---------------- 日志
 LOG = []
@@ -107,7 +108,7 @@ def stop_wanted():
 # ---------------- 配置读写(保留注释, 只改值)
 def read_ini():
     cp = core.new_config_parser()
-    cp.read(INI, encoding="utf-8-sig")
+    cp.read([INI, LOCAL_INI], encoding="utf-8-sig")   # 本地文件里的登录信息优先
     out = {}
     for sec in cp.sections():
         out[sec] = {k: v.strip() for k, v in cp.items(sec)}
@@ -115,9 +116,41 @@ def read_ini():
 
 
 def patch_ini(updates):
-    """updates: [(section, key, value), ...] 逐行替换, 不动注释"""
+    """updates: [(section, key, value), ...] 逐行替换, 不动注释.
+    登录 cookie、店铺名/ID 写进 设置.local.ini, 其余写 设置.ini"""
+    local = [u for u in updates if (u[0], u[1]) in core.LOCAL_KEYS]
+    rest = [u for u in updates if (u[0], u[1]) not in core.LOCAL_KEYS]
+    if local:
+        _patch_file(LOCAL_INI, local)
+    if rest:
+        _patch_file(INI, rest)
+
+
+def migrate_local_secrets():
+    """老版本把 cookie 和店铺信息写在 设置.ini 里: 启动时挪到 设置.local.ini, 设置.ini 里清空"""
+    cp = core.new_config_parser()
+    cp.read(INI, encoding="utf-8-sig")
+    lc = core.new_config_parser()
+    lc.read(LOCAL_INI, encoding="utf-8-sig")
+    move, blank = [], []
+    for sec, key in sorted(core.LOCAL_KEYS):
+        v = cp.get(sec, key, fallback="").strip()
+        if not v:
+            continue
+        blank.append((sec, key, ""))
+        if not lc.get(sec, key, fallback="").strip():
+            move.append((sec, key, v))
+    if not blank:
+        return
+    if move:
+        _patch_file(LOCAL_INI, move)
+    _patch_file(INI, blank)
+    push_log("登录信息已从 设置.ini 挪到 设置.local.ini(这个文件不进仓库)")
+
+
+def _patch_file(path, updates):
     try:
-        text = open(INI, encoding="utf-8-sig").read()
+        text = open(path, encoding="utf-8-sig").read()
     except FileNotFoundError:
         text = ""
     lines = text.splitlines()
@@ -135,7 +168,7 @@ def patch_ini(updates):
                 continue
             m2 = re.match(r"(\s*" + re.escape(key) + r"\s*=\s*)(.*)$", ln)
             if m2:
-                lines[i] = m2.group(1) + str(val)
+                lines[i] = (m2.group(1) + str(val)).rstrip()
                 hit = True
                 break
         if not hit:
@@ -153,7 +186,7 @@ def patch_ini(updates):
                 while j < len(lines) and not re.match(r"\s*\[.+\]\s*$", lines[j]):
                     j += 1
                 lines.insert(j, row)
-    open(INI, "w", encoding="utf-8").write("\n".join(lines) + "\n")
+    open(path, "w", encoding="utf-8").write("\n".join(lines) + "\n")
 
 
 # ---------------- 浏览器会话
@@ -350,7 +383,7 @@ def j_appeals_run(pw, payload):
     kind = payload.get("kind") or cfg["申诉"].get("kind", "货款申诉")
     amt = payload.get("amount", "auto")
     dry = bool(payload.get("dry"))
-    cap = int(payload.get("max") or 0)
+    cap = _cap(payload, cfg.get("申诉", {}).get("max"), 3)
     if payload.get("delay"):
         for sec in ("申诉", "举报", "账号"):
             cfg.setdefault(sec, {})["delay"] = payload["delay"]
@@ -410,6 +443,17 @@ def j_appeals_run(pw, payload):
         time.sleep(core.random.uniform(_lo, _hi))
     push_log("申诉结束: 成功 %d, 失败 %d%s" % (ok, fail, " (中途停止)" if stopped else ""))
     return {"ok": True, "done": ok, "fail": fail, "results": results, "stopped": stopped}
+
+
+def _cap(payload, cfg_val, default=0):
+    """每轮最多处理几条: 界面传的优先, 其次 设置.ini; 0 = 不限; 写错按默认值"""
+    v = (payload or {}).get("max")
+    if v is None or str(v).strip() == "":
+        v = cfg_val
+    try:
+        return max(0, int(str(v).strip()))
+    except Exception:
+        return default
 
 
 def _num(v):
@@ -686,6 +730,11 @@ def j_eval_run(pw, payload):
         core.nap(page, 3000)
     except Exception:
         pass
+    rsec = cfg.get("举报", {})
+    cap_key, cap_def = {"report": ("max", 3), "appeal": ("negative_max", 3), "reply": ("reply_max", 10)}.get(mode, ("max", 3))
+    cap = _cap(payload, rsec.get(cap_key), cap_def)
+    if cap:
+        push_log("本轮最多处理 %d 条" % cap)
     ok = fail = skip = 0
     results = []
     stopped = False
@@ -694,6 +743,9 @@ def j_eval_run(pw, payload):
         sn = str(row.get("orderSn") or "")
         if want and sn not in want:
             continue
+        if cap and (ok + fail) >= cap:
+            push_log("已到本轮上限 %d 条, 剩下的下次再跑" % cap)
+            break
         if stop_wanted():
             stopped = True
             break
@@ -919,6 +971,10 @@ def j_complaints_run(pw, payload):
     want = [str(x) for x in (payload.get("tickets") or [])]
     rows_by_sn = {str(r.get("ticketSn") or ""): r for r in STATE["lists"]["complaints"]}
     order = want or list(rows_by_sn.keys())
+    cap = _cap(payload, sec.get("complain_max"), 3)
+    if cap and len(order) > cap:
+        push_log("本轮最多处理 %d 条, 其余 %d 条下次再跑" % (cap, len(order) - cap))
+        order = order[:cap]
     push_log("本次目标 %d 条: %s" % (len(order), ", ".join(order)))
 
     def _back_to_list():
@@ -1108,6 +1164,10 @@ class H(BaseHTTPRequestHandler):
                 upd.append(("举报", "msg", payload["rmsg"]))
             if payload.get("max") is not None:
                 upd.append(("申诉", "max", payload["max"]))
+            for k, sec_, key in (("r_max", "举报", "max"), ("n_max", "举报", "negative_max"),
+                                 ("reply_max", "举报", "reply_max"), ("c_max", "申诉", "complain_max")):
+                if payload.get(k) is not None:
+                    upd.append((sec_, key, payload[k]))
             if payload.get("c_pages"):
                 upd.append(("申诉", "complain_pages", payload["c_pages"]))
             if payload.get("scores") is not None:
@@ -1176,6 +1236,10 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", type=int, default=0)
     args = ap.parse_args()
+    try:
+        migrate_local_secrets()
+    except Exception as e:
+        print("挪登录信息失败: " + str(e)[:120])
     threading.Thread(target=worker, daemon=True).start()
     port = args.port or free_port()
     url = "http://127.0.0.1:%d/" % port
