@@ -321,7 +321,8 @@ function renderAppeal(id){
   act.appendChild(btn('② 手动打开表单后自动填单','', function(){
     var orders = Array.from(document.querySelectorAll('#tbA .pk')).filter(function(c){return c.checked;}).map(function(c){return c.value;});
     if(orders.length !== 1){ alert('第②步请只勾选一条订单'); return; }
-    var dry = !confirm('点「确定」= 演练(填完不提交)；点「取消」= 真跑(填完提交)');
+    // 「取消」/Esc 一律当演练, 只有明确点「确定」才真提交
+    var dry = !confirm('要「真跑」吗？\n\n点「确定」= 真跑(填完并提交申诉)\n点「取消」= 只演练(填完不提交)');
     setBusy(true, dry ? '填单(演练)' : '填单并提交');
     post('/api/appeals/finish', {orderSn: orders[0], kind: $('fKind').value, amount: $('fAmount').value,
       delay: $('fDelay').value, dry: dry, reason_goods: $('fReason') ? $('fReason').value : null})
