@@ -123,6 +123,14 @@ button:focus-visible{outline:2px solid rgba(47,107,237,.55);outline-offset:2px}
 .pill.ok{background:var(--green-bg);color:var(--green)}
 .pill.no{background:var(--red-bg);color:var(--red)}
 .pill.warn{background:var(--orange-bg);color:#b26b00}
+.c-num{width:72px;flex:0 0 72px;text-align:right;font-variant-numeric:tabular-nums}
+.c-num.ok{color:var(--green)}.c-num.no{color:var(--red)}
+.c-kind{width:110px;flex:0 0 110px;color:var(--fg2)}
+.row.tpl .btn{flex:0 0 auto}
+label.ck{display:inline-flex;align-items:center;gap:6px;margin-right:16px;font-size:13px;cursor:pointer}
+label.ck input{width:16px;height:16px;accent-color:var(--blue)}
+.lastrun{margin-top:14px;background:var(--bg);border-radius:8px;padding:10px 12px;font-size:12.5px;color:var(--fg2);line-height:1.7}
+.lastrun b{color:var(--fg);font-weight:600}
 .empty{padding:44px 16px;text-align:center;color:var(--dim);font-size:13px}
 .empty b{display:block;color:var(--fg2);font-weight:500;font-size:14px;margin-bottom:4px}
 
@@ -218,6 +226,7 @@ details.adv summary{cursor:pointer;color:var(--dim);font-size:12.5px}
   </aside>
   <main>
     <div class="bar warn" id="loginBar"><svg class="i" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 8v5M12 16h.01"/></svg><div class="msg">还没登录商家后台。点右上角「登录商家后台」，在弹出的浏览器里扫码，登录后才能刷新列表。</div></div>
+    <div class="bar run" id="schedBar"><div class="spin"></div><div class="msg" id="schedMsg"></div></div>
     <div class="bar run" id="runBar"><div class="spin"></div><div class="msg"><b id="runTitle">正在执行</b><span id="runLast"></span></div><button class="btn sm" id="btnStop">做完这条就停</button></div>
     <div class="scroll" id="scroll"><div class="page" id="view"></div></div>
   </main>
@@ -266,6 +275,9 @@ var ICONS = {
   leaf:'<path d="M5 19c0-8 5-13 14-14-1 9-6 14-14 14z"/><path d="M5 19l7-7"/>',
   refresh:'<path d="M20 11a8 8 0 10-2.3 5.7"/><path d="M20 4v7h-7"/>',
   edit:'<path d="M4 20h4L19 9l-4-4L4 16z"/>',
+  chart:'<path d="M4 20V4M4 20h16"/><path d="M8 16v-5M12 16V8M16 16v-3"/>',
+  doc:'<path d="M6 3h9l4 4v14H6z"/><path d="M9 11h7M9 15h7M9 7h4"/>',
+  clock:'<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
   more:'<circle cx="5" cy="12" r="1.3"/><circle cx="12" cy="12" r="1.3"/><circle cx="19" cy="12" r="1.3"/>'
 };
 function icon(name){ var s = document.createElementNS('http://www.w3.org/2000/svg','svg'); s.setAttribute('class','i'); s.setAttribute('viewBox','0 0 24 24'); s.innerHTML = ICONS[name] || ''; return s; }
@@ -366,6 +378,9 @@ var NAV = [
   {id:'report', name:'差评举报', ico:'flag'},
   {id:'reply', name:'评价回复', ico:'reply'},
   {h:'其他'},
+  {id:'hist', name:'处理记录', ico:'chart'},
+  {id:'tpl', name:'话术模板', ico:'doc'},
+  {id:'sched', name:'定时和提醒', ico:'clock'},
   {id:'log', name:'运行日志', ico:'log'},
   {id:'settings', name:'设置', ico:'gear'},
   {h:'还没接入'},
@@ -400,6 +415,9 @@ function render(){
   if(p === 'complaint') return pageComplaint(v);
   if(p === 'negative' || p === 'report' || p === 'reply') return pageEval(v, p);
   if(p === 'log') return pageLog(v);
+  if(p === 'hist') return pageHist(v);
+  if(p === 'tpl') return pageTpl(v);
+  if(p === 'sched') return pageSched(v);
   if(p === 'settings') return pageSettings(v);
   return pageStub(v, p);
 }
@@ -605,6 +623,7 @@ function editAppeal(){
     h('div', {cls:'grid'},
       fld('金额', h('div', {cls:'inl'}, amtSel, amtInp), '拉满 = 按售后详情页给的最高额度；不填 = 留给你在浏览器里手填'),
       fld('申诉原因（页面上的原文）', h('input', {type:'text', id:'xReason', value:c.reasonGoods})),
+      tplPicker(kind, 'xMsg', null),
       fld((kind === '运费申诉' ? '运费' : '货款') + '申诉话术', h('textarea', {id:'xMsg', rows:5, value:kind === '运费申诉' ? c.msgFreight : c.msgGoods}),
         '多套话术用 ||| 隔开，每次随机挑一条。可用 {orderSn} 订单号、{goodsSpec} 商品规格、{amount} 金额', true)),
     h('div', {cls:'sec', text:'凭证图片'}),
@@ -680,6 +699,7 @@ function editComplaint(){
   var c = S.cfg;
   openDrawer('负向体验申诉设置', [h('div', {cls:'grid'},
     fld('申诉原因', h('input', {type:'text', id:'xCR', value:c.cReason, placeholder:'留空 = 选页面上第一个原因'}), '要和页面上的选项文字一致', true),
+    tplPicker('负向体验申诉', 'xCT', 'xCR'),
     fld('申诉说明', h('textarea', {id:'xCT', rows:5, value:c.cText}), null, true),
     fld('列表最多翻几页', h('input', {type:'text', id:'xCP', value:c.cPages})),
     fld('每轮最多处理几条', h('input', {type:'text', id:'xCM', value:c.cMax}), CAP_TIP),
@@ -767,6 +787,7 @@ function editEval(p){
   var c = S.cfg, o = evOpts(p), g = h('div', {cls:'grid'});
   if(p === 'negative') g.appendChild(fld('申诉理由', sel('xRadio', [['利用评价要挟','利用评价要挟'],['同行恶意差评','同行恶意差评'],['内容不实','内容不实']], o.radio), '要和举报弹窗里的选项文字一致', true));
   if(p === 'report') g.appendChild(fld('举报类型', h('input', {type:'text', id:'xRadio', value:o.radio}), '要和举报弹窗里的选项文字完全一致，例如 利用评价要挟', true));
+  g.appendChild(tplPicker({negative:'差评申诉', report:'差评举报', reply:'评价回复'}[p], 'xText', p === 'reply' ? null : 'xRadio'));
   g.appendChild(fld(p === 'reply' ? '回复话术' : '说明', h('textarea', {id:'xText', rows:5, value:o.text}), p === 'negative' ? '多套用 ||| 隔开，每次随机一条；可用 {orderSn} {goodsSpec}' : null, true));
   openDrawer(EV[p].title + '设置', [
     h('div', {cls:'sec', text:'读取哪些评价'}),
@@ -814,6 +835,7 @@ function confirmReal(o){
     buttons:[{text:'取消', value:false}, {text:'确认' + o.verb + ' ' + willDo + ' ' + o.unit, cls:'dng', value:true}]});
 }
 function afterRun(page, key, d, dry, ids, what){
+  S.hist = null;   // 处理记录页下次打开重新读
   var dk = dkey(key, page);
   if(!d.ok){ S.last[page] = {title:what + (dry ? '演练' : '') + '没跑起来', detail:d.msg || '未知错误', bad:true}; render(); return; }
   var results = d.results || [];
@@ -905,6 +927,220 @@ function pageStub(v, id){
     h('button', {cls:'btn pri', onclick:function(){ post('/api/open', {url:m.u}).then(function(d){ if(!d.ok) info('没打开', [d.msg || '未知错误']); }); }}, '在浏览器里打开对应页面'))));
 }
 
+
+/* ================= 话术模板 ================= */
+var TPL_SCENES = ['货款申诉', '运费申诉', '负向体验申诉', '差评申诉', '差评举报', '评价回复'];
+/* 每个场景: 设置里对应哪一项, 存哪个键; 原因存哪个键 */
+var TPL_MAP = {
+  '货款申诉': {txt:'msgGoods', save:'msg_goods'},
+  '运费申诉': {txt:'msgFreight', save:'msg_freight'},
+  '负向体验申诉': {txt:'cText', save:'c_text', rsn:'cReason', rsave:'c_reason'},
+  '差评申诉': {txt:'nText', save:'n_text', rsn:'nReason', rsave:'n_reason'},
+  '差评举报': {txt:'rText', save:'rmsg', rsn:'rType', rsave:'rtype'},
+  '评价回复': {txt:'replyText', save:'reply_text'}
+};
+function loadTpl(){ return post('/api/templates', {op:'list'}).then(function(d){ if(d.ok) S.tpl = d.items || []; return S.tpl; }); }
+function saveTpl(items){ return post('/api/templates', {op:'save', items:items}).then(function(d){ if(d.ok) S.tpl = d.items; return d; }); }
+function tplOf(scene){ return (S.tpl || []).filter(function(t){ return t.scene === scene; }); }
+/* 抽屉里的「套用模板」: 选一条就把话术框换成它; 原因框改了且有对应原因的模板, 自动换 */
+function tplPicker(scene, textId, reasonId){
+  var list = tplOf(scene);
+  var s = h('select', {id:'xTpl'}, h('option', {value:'', text:list.length ? '选一条模板套用…' : '这个场景还没有模板'}));
+  list.forEach(function(t){ s.appendChild(h('option', {value:t.id, text:t.name + (t.reason ? '（' + t.reason + '）' : '')})); });
+  s.onchange = function(){ var t = list.filter(function(x){ return x.id === s.value; })[0]; if(t){ $(textId).value = t.text; toast('已套用模板「' + t.name + '」，保存后生效'); } };
+  setTimeout(function(){
+    var r = reasonId && $(reasonId); if(!r) return;
+    var f = function(){ var hit = list.filter(function(t){ return t.reason && t.reason === r.value.trim(); })[0];
+      if(hit && $(textId).value !== hit.text){ $(textId).value = hit.text; s.value = hit.id; toast('按原因「' + hit.reason + '」换成了模板「' + hit.name + '」'); } };
+    r.addEventListener('change', f);
+  }, 0);
+  var saveAs = h('button', {cls:'btn sm', type:'button', onclick:function(){
+    var t = $(textId).value.trim(); if(!t){ toast('话术是空的'); return; }
+    var nm = h('input', {type:'text', id:'xTplName', placeholder:'例如 已签收未退货', style:'width:100%;height:34px;border:1px solid #dfe3ea;border-radius:8px;padding:0 10px'});
+    ask({title:'存成「' + scene + '」模板', body:[h('p', {text:'给这条话术起个名字，以后在这里一选就能用。'}), nm], cancelValue:false,
+      buttons:[{text:'取消', value:false}, {text:'存为模板', cls:'pri', value:true}]}).then(function(ok){
+      if(!ok) return;
+      var items = (S.tpl || []).slice(), rv = reasonId && $(reasonId) ? $(reasonId).value.trim() : '';
+      items.push({id:'t' + Date.now(), scene:scene, name:(nm.value.trim() || '未命名'), reason:rv, text:t});
+      saveTpl(items).then(function(d){ toast(d.ok ? '已存为模板' : (d.msg || '保存失败')); });
+    });
+    setTimeout(function(){ nm.focus(); }, 50);
+  }}, '存为模板');
+  return fld('话术模板', h('div', {cls:'inl'}, s, saveAs), '在「话术模板」页管理。模板填了适用原因的，改原因时会自动换成那条', true);
+}
+function useTpl(t){
+  var m = TPL_MAP[t.scene], c = S.cfg, p = {};
+  c[m.txt] = t.text; p[m.save] = t.text;
+  if(m.rsn && t.reason){ c[m.rsn] = t.reason; p[m.rsave] = t.reason; }
+  return post('/api/save', p).then(function(d){ toast(d.ok ? '「' + t.scene + '」现在用模板「' + t.name + '」' : '保存失败'); render(); });
+}
+function curText(scene){ var m = TPL_MAP[scene]; return S.cfg[m.txt] || ''; }
+function pageTpl(v){
+  if(!S.tpl){ loadTpl().then(render); v.appendChild(h('div', {cls:'empty'}, h('b', {text:'正在读取模板…'}))); return; }
+  var scene = S.tplScene || TPL_SCENES[0];
+  v.appendChild(head('话术模板', '每种申诉 / 举报 / 回复可以存几套话术，按原因挑一条用。模板存在安装目录 _data 里，不进仓库。',
+    [h('button', {cls:'btn pri', onclick:function(){ editTpl({scene:scene}); }}, '新建模板')]));
+  v.appendChild(h('div', {cls:'seg', style:'margin-bottom:14px'}, TPL_SCENES.map(function(x){
+    return h('button', {cls:x === scene ? 'on' : '', text:x + ' ' + tplOf(x).length, onclick:function(){ S.tplScene = x; render(); }}); })));
+  var list = tplOf(scene), cur = curText(scene), m = TPL_MAP[scene];
+  var body = h('div', {cls:'list'});
+  if(!list.length) body.appendChild(h('div', {cls:'empty'}, h('b', {text:'这个场景还没有模板'}), '点右上角「新建模板」，或在各页「改设置」里点「存为模板」。'));
+  list.forEach(function(t){
+    var inUse = cur.trim() === t.text.trim() && (!m.rsn || !t.reason || S.cfg[m.rsn] === t.reason);
+    body.appendChild(h('div', {cls:'row tpl'},
+      h('div', {cls:'c-txt'}, h('b', {text:t.name}), t.reason ? h('span', {cls:'pill', style:'margin-left:8px', text:'原因：' + t.reason}) : null,
+        h('span', {cls:'sub', title:t.text, text:t.text})),
+      inUse ? h('span', {cls:'pill ok', text:'正在用'}) : h('button', {cls:'btn sm', onclick:function(){ useTpl(t); }}, '用这条'),
+      h('button', {cls:'btn sm', onclick:function(){ editTpl(t); }}, '改'),
+      h('button', {cls:'btn sm', onclick:function(){
+        ask({title:'删除模板「' + t.name + '」？', body:[h('p', {text:'只删模板，不影响正在用的话术。'})], cancelValue:false,
+          buttons:[{text:'取消', value:false}, {text:'删除', cls:'dng', value:true}]}).then(function(ok){
+          if(ok) saveTpl((S.tpl || []).filter(function(x){ return x.id !== t.id; })).then(render); });
+      }}, '删')));
+  });
+  v.appendChild(h('div', {cls:'card'}, h('div', {cls:'hd'}, h('h3', {text:scene + '模板'}),
+    h('span', {cls:'tip', text:'现在用的：' + (cur.length > 40 ? cur.slice(0, 40) + '…' : (cur || '—'))})), body));
+}
+function editTpl(t){
+  var isNew = !t.id;
+  var g = h('div', {cls:'grid'},
+    fld('场景', sel('tScene', TPL_SCENES.map(function(x){ return [x, x]; }), t.scene || TPL_SCENES[0])),
+    fld('名字', h('input', {type:'text', id:'tName', value:t.name || '', placeholder:'例如 已签收未退货'})),
+    fld('适用原因（可不填）', h('input', {type:'text', id:'tReason', value:t.reason || '', placeholder:'例如 利用评价要挟'}),
+      '负向体验 / 差评申诉 / 差评举报才用得上：设置里选这个原因时自动换成这条。要和页面上的原因文字一致', true),
+    fld('话术', h('textarea', {id:'tText', rows:6, value:t.text || ''}), '可用 {orderSn} 订单号、{goodsSpec} 商品规格、{amount} 金额', true));
+  openDrawer(isNew ? '新建话术模板' : '改模板', [g], function(){
+    var x = {id:t.id || ('t' + Date.now()), scene:val('tScene'), name:val('tName').trim() || '未命名', reason:val('tReason').trim(), text:val('tText').trim()};
+    if(!x.text){ toast('话术不能为空'); return false; }
+    var items = (S.tpl || []).filter(function(y){ return y.id !== x.id; }); items.push(x);
+    S.tplScene = x.scene;
+    return saveTpl(items).then(function(d){ if(d.ok) render(); return d; });
+  });
+}
+
+/* ================= 处理记录: 回查结果 / 通过率 / 导出 ================= */
+var RES_PILL = {'通过':'ok', '驳回':'no', '审核中':'blue', '没认出':'warn'};
+function loadHistPage(){ return post('/api/hist', {}).then(function(d){ if(d.ok){ S.hist = d; render(); } }); }
+function pageHist(v){
+  if(!S.hist){ loadHistPage(); v.appendChild(h('div', {cls:'empty'}, h('b', {text:'正在读取处理记录…'}))); return; }
+  var d = S.hist, f = S.histKind || '';
+  v.appendChild(head('处理记录', '演练过、提交过的单都记在这里。点「回查审核结果」去平台看提交过的单现在是通过还是驳回。',
+    [h('button', {cls:'btn', onclick:exportHist}, '导出 Excel'),
+     h('button', {cls:'btn pri', onclick:checkResults}, icon('refresh'), '回查审核结果')]));
+  var sent = 0, pass = 0, rej = 0, wait = 0;
+  (d.stats || []).forEach(function(s){ sent += s.sent; pass += s.pass; rej += s.reject; wait += s.wait; });
+  v.appendChild(h('div', {cls:'stats'}, stat(sent, '提交过'), stat(pass, '通过'), stat(rej, '驳回'), stat(wait, '审核中'),
+    stat((pass + rej) ? Math.round(100 * pass / (pass + rej)) + '%' : '—', '通过率（通过 ÷ 已出结果）')));
+  v.appendChild(resultBox('hist'));
+  var tb = h('div', {cls:'list'});
+  tb.appendChild(h('div', {cls:'row head'}, h('div', {cls:'c-txt', text:'类型'}), h('div', {cls:'c-num', text:'提交'}), h('div', {cls:'c-num', text:'通过'}),
+    h('div', {cls:'c-num', text:'驳回'}), h('div', {cls:'c-num', text:'审核中'}), h('div', {cls:'c-num', text:'没查到'}), h('div', {cls:'c-num', text:'通过率'})));
+  if(!(d.stats || []).length) tb.appendChild(h('div', {cls:'empty'}, h('b', {text:'还没有提交过的单'}), '真提交以后，这里按类型算通过率。'));
+  (d.stats || []).forEach(function(s){
+    tb.appendChild(h('div', {cls:'row'}, h('div', {cls:'c-txt', text:s.name}), h('div', {cls:'c-num', text:String(s.sent)}), h('div', {cls:'c-num ok', text:String(s.pass)}),
+      h('div', {cls:'c-num no', text:String(s.reject)}), h('div', {cls:'c-num', text:String(s.wait)}), h('div', {cls:'c-num', text:String(s.unknown)}),
+      h('div', {cls:'c-num', style:'font-weight:600', text:s.rate == null ? '—' : s.rate + '%'})));
+  });
+  v.appendChild(h('div', {cls:'card'}, h('div', {cls:'hd'}, h('h3', {text:'按类型的通过率'}),
+    h('span', {cls:'tip', text:'回查按平台页面上的状态文字判断，第一次用请到后台核对几单'})), tb));
+  var kinds = [['', '全部']].concat((d.stats || []).map(function(s){ return [s.kind, s.name]; }));
+  var rows = (d.rows || []).filter(function(r){ return !f || r.kind === f; });
+  var lb = h('div', {cls:'list'});
+  lb.appendChild(h('div', {cls:'row head'}, h('div', {cls:'c-kind', text:'类型'}), h('div', {cls:'c-sn', text:'订单号 / 工单号'}),
+    h('div', {cls:'c-txt', text:'时间'}), h('div', {cls:'c-st', text:'平台结果'})));
+  if(!rows.length) lb.appendChild(h('div', {cls:'empty'}, h('b', {text:'没有记录'}), '演练或提交以后会记在这里。'));
+  rows.slice(0, 300).forEach(function(r){
+    var res = r.res ? h('span', {cls:'pill ' + (RES_PILL[r.res] || ''), title:r.res_raw ? '页面原文：' + r.res_raw + (r.res_at ? '（' + r.res_at + ' 回查）' : '') : '', text:r.res})
+      : h('span', {cls:'pill', text:r.kind === 'eval_reply' ? (r.ok ? '已回复' : '只演练过') : (r.ok ? '还没回查' : '只演练过')});
+    lb.appendChild(h('div', {cls:'row'}, h('div', {cls:'c-kind', text:r.kindName}), h('div', {cls:'c-sn', title:r.sn, text:r.sn}),
+      h('div', {cls:'c-txt'}, r.ok ? '提交 ' + r.ok : '演练 ' + r.dry, r.ok && r.dry ? h('span', {cls:'sub', text:'演练 ' + r.dry}) : null), h('div', {cls:'c-st'}, res)));
+  });
+  v.appendChild(h('div', {cls:'card'}, h('div', {cls:'hd'}, h('h3', {text:'明细'}), h('span', {cls:'tip', text:rows.length > 300 ? '只显示最近 300 条，全部在导出的 Excel 里' : rows.length + ' 条'}),
+    h('div', {cls:'r'}, sel('hKind', kinds, f))), lb));
+  var hk = $('hKind'); if(hk) hk.onchange = function(){ S.histKind = hk.value; render(); };
+}
+function checkResults(){
+  busy(true, '正在回查审核结果');
+  post('/api/hist/check', {}).then(function(d){
+    busy(false);
+    if(!d.ok){ S.last.hist = {title:'回查没跑起来', detail:d.msg || '未知错误', bad:true}; render(); return; }
+    S.hist = d;
+    S.last.hist = {title:'回查完成：查了 ' + (d.checked || 0) + ' 条，在平台上对上 ' + (d.found || 0) + ' 条',
+      detail:d.checked && !d.found ? '一条都没对上：可能平台的申诉记录页改版了，看「运行日志」，把日志发给我。' : '对不上的单下次回查会再查。认不出状态的标「没认出」，鼠标放上去能看页面原文。', bad:!!(d.checked && !d.found)};
+    render();
+  });
+}
+function exportHist(){
+  post('/api/hist/export', {}).then(function(d){
+    if(!d.ok){ info('没导出', [d.msg || '未知错误']); return; }
+    ask({title:'已导出 ' + d.count + ' 条', body:[h('p', null, '文件在安装目录的 ', h('b', {text:d.folder}), ' 文件夹里：'), h('div', {cls:'box', text:d.name}),
+      h('p', {style:'font-size:12.5px;color:#8a919f', text:'里面有三张表：明细、按类型统计、按天统计。'})], cancelValue:false,
+      buttons:[{text:'关闭', value:false}, {text:'打开文件夹', cls:'pri', value:true}]}).then(function(ok){ if(ok) post('/api/hist/reveal', {}); });
+  });
+}
+
+/* ================= 定时和提醒 ================= */
+function loadSched(){ return post('/api/sched/status', {}).then(function(d){ if(d.ok){ S.sched = d; render(); } }); }
+function pageSched(v){
+  if(!S.sched){ loadSched(); v.appendChild(h('div', {cls:'empty'}, h('b', {text:'正在读取…'}))); return; }
+  var d = S.sched, c = d.cfg || {}, on = !!c.dry_time;
+  v.appendChild(head('定时和提醒', '每天定点自动演练（只演练，不提交），有新差评时发到你的企业微信 / 飞书群。',
+    [h('button', {cls:'btn pri', id:'schSave', onclick:saveSched}, '保存')]));
+  v.appendChild(h('div', {cls:'card'}, h('div', {cls:'bd', style:'padding:12px 16px;font-size:13px;color:#4a505c;line-height:1.7'},
+    '定时任务只在工作台开着时运行；你最近 5 分钟在用工作台，它会等你停下再跑。定时演练', h('b', {text:'从不提交'}),
+    '，要提交还是在各页勾选后点「提交」并确认。')));
+  var dn = h('button', {cls:'sw' + (c.dry_notify ? ' on' : ''), id:'schNotify', type:'button', onclick:function(){ dn.classList.toggle('on'); }});
+  var items = c.dry_items || [];
+  var cb = function(id, k, label){ var x = h('input', {type:'checkbox', id:id}); x.checked = items.indexOf(k) >= 0; return h('label', {cls:'ck'}, x, label); };
+  v.appendChild(h('div', {cls:'card'}, h('div', {cls:'hd'}, h('h3', {text:'每天定时演练'}), h('span', {cls:'tip', text:on ? '每天 ' + c.dry_time + ' 演练' : '没开'})), h('div', {cls:'bd'},
+    h('div', {cls:'grid'},
+      fld('每天几点', h('input', {type:'text', id:'schTime', value:c.dry_time || '', placeholder:'例如 08:30，留空 = 不定时'}), '到点后 3 小时内补跑（比如电脑刚开机），过了就等第二天'),
+      fld('演练哪些', h('div', {cls:'inl', style:'height:36px'}, cb('schA', 'appeal', '售后申诉'), cb('schC', 'complaint', '负向体验申诉')), '之前已提交过的单不演练；每轮上限照各页设置'),
+      h('div', {cls:'f wide'}, h('label', {text:'演练完发提醒'}), h('div', {cls:'tg'}, dn, h('div', {cls:'help', style:'margin-top:0', text:'把「可申诉几单、演练通过几单」发到下面填的群机器人'})))),
+    d.last_dry ? h('div', {cls:'lastrun'}, h('b', {text:'上次定时演练 ' + d.last_dry.at}), (d.last_dry.lines || []).map(function(x){ return h('div', {text:x}); })) : null)));
+  v.appendChild(h('div', {cls:'card'}, h('div', {cls:'hd'}, h('h3', {text:'新差评提醒'}), h('span', {cls:'tip', text:c.watch_minutes ? '每 ' + c.watch_minutes + ' 分钟看一次' : '没开'})), h('div', {cls:'bd'},
+    h('div', {cls:'grid'},
+      fld('每隔几分钟看一次', h('input', {type:'text', id:'schWatch', value:String(c.watch_minutes || 0)}), '0 = 不看；最少 30 分钟。第一次只记下现有差评，不提醒'),
+      fld('看最近几天的差评', h('input', {type:'text', id:'schDays', value:String(c.watch_days || 3)}), '只看 1~2 星')),
+    d.last_watch ? h('div', {cls:'lastrun'}, h('b', {text:'上次看差评 ' + d.last_watch})) : null)));
+  var hk = d.hooks || {};
+  var hookFld = function(k, label, ph){
+    return fld(label, h('div', {cls:'inl'}, h('input', {type:'text', id:'schH_' + k, value:'', placeholder:hk[k] ? '已设置（留空 = 不改）' : ph}),
+      hk[k] ? h('button', {cls:'btn sm', type:'button', onclick:function(){ post('/api/sched/save', schedPayload({clear:k})).then(function(r){ if(r.ok){ S.sched = r; toast('已清除'); render(); } else info('没清除', [r.msg]); }); }}, '清除') : null),
+      null, true);
+  };
+  v.appendChild(h('div', {cls:'card'}, h('div', {cls:'hd'}, h('h3', {text:'提醒发到哪里'}), h('span', {cls:'tip', text:'只发到你在这里填的群机器人，地址存在 设置.local.ini，不进仓库'}),
+    h('div', {cls:'r'}, h('button', {cls:'btn sm', onclick:testNotify}, '发一条测试消息'))), h('div', {cls:'bd'},
+    h('div', {cls:'grid'},
+      hookFld('wecom', '企业微信群机器人地址', 'https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=…'),
+      hookFld('feishu', '飞书群机器人地址', 'https://open.feishu.cn/open-apis/bot/v2/hook/…')),
+    h('div', {cls:'help', style:'margin-top:8px', text:'群里点「添加机器人」→ 自定义机器人，复制它给的地址贴到这里。两个都填就两边都发。'}))));
+}
+function schedPayload(extra){
+  var p = {dry_time:val('schTime').trim(), dry_items:[], dry_notify:$('schNotify') && $('schNotify').classList.contains('on'),
+    watch_minutes:val('schWatch').trim() || '0', watch_days:val('schDays').trim() || '3'};
+  if($('schA') && $('schA').checked) p.dry_items.push('appeal');
+  if($('schC') && $('schC').checked) p.dry_items.push('complaint');
+  ['wecom', 'feishu'].forEach(function(k){ var x = val('schH_' + k).trim(); if(x) p[k] = x; });
+  if(extra && extra.clear) p[extra.clear] = '';
+  return p;
+}
+function saveSched(){
+  var p = schedPayload();
+  if(p.dry_time && !/^([01]?\d|2[0-3])[:：][0-5]\d$/.test(p.dry_time)){ toast('时间要写成 08:30 这样'); return; }
+  if(p.dry_time && !p.dry_items.length){ toast('定时演练至少勾一项'); return; }
+  if(!/^\d+$/.test(p.watch_minutes) || (+p.watch_minutes > 0 && +p.watch_minutes < 30)){ toast('看差评的间隔填 0（不看）或 30 以上'); return; }
+  if(!/^\d+$/.test(p.watch_days) || +p.watch_days < 1 || +p.watch_days > 30){ toast('最近几天填 1~30'); return; }
+  post('/api/sched/save', p).then(function(d){ if(!d.ok){ info('没保存', [d.msg || '未知错误']); return; } S.sched = d; toast('已保存'); render(); });
+}
+function testNotify(){
+  post('/api/notify/test', {}).then(function(d){
+    if(!d.ok){ info('没发出去', [d.msg || '未知错误']); return; }
+    var names = {wecom:'企业微信', feishu:'飞书'}, out = d.out || {};
+    info('测试消息', Object.keys(out).map(function(k){ return names[k] + '：' + (out[k] === 'ok' ? '已发出，去群里看看' : out[k]); }));
+  });
+}
+
 /* ================= 抽屉 / 表单小件 ================= */
 var _dSave = null;
 function openDrawer(title, body, onSave){
@@ -962,7 +1198,8 @@ function paintShops(){
 function loadState(){
   return fetch('/api/state').then(function(r){ return r.json(); }).then(function(st){
     S.state = st;
-    if(!S.inited){ initCfg(st); S.inited = true; render(); }
+    if(!S.inited){ initCfg(st); S.inited = true; loadTpl(); render(); }
+    var sb = $('schedBar'); if(sb){ sb.classList.toggle('show', !!st.sched); $('schedMsg').textContent = st.sched ? '定时任务正在跑：' + st.sched + '（只演练 / 只读，不提交）。这时点按钮会排在它后面。' : ''; }
     var ok = !!st.logged_in;
     var c = $('cLogin'); c.className = 'chip ' + (ok ? 'ok' : 'no'); c.innerHTML = '';
     add(c, [h('span', {cls:'dot'}), h('span', {text:ok ? '已登录商家后台' : '未登录'})]);

@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """图形界面(本地网页): 浏览器里选订单/选差评, 点按钮执行."""
-import json, os, queue, re, socket, sys, threading, time, traceback, webbrowser
+import json, os, queue, re, socket, subprocess, sys, threading, time, traceback, webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -51,6 +51,7 @@ def worker():
             if job is None:
                 break
             fn, box, done = job
+            STATE["busy"] = True
             try:
                 STATE["last_error"] = ""
                 box["r"] = fn(pw)
@@ -59,6 +60,7 @@ def worker():
                 STATE["last_error"] = str(e)[:220]
                 push_log("ERROR: " + traceback.format_exc(limit=3).replace(chr(10), " | ")[:600])
             finally:
+                STATE["busy"] = False
                 done.set()
         try:
             if STATE["ctx"]:
@@ -1145,6 +1147,525 @@ def j_open(pw, payload):
     return {"ok": True}
 
 
+# ================= 处理记录: 回查结果 / 统计 / 导出 =================
+FINAL = ("通过", "驳回")
+KIND_NAMES = {"appeal_货款申诉": "货款申诉", "appeal_运费申诉": "运费申诉", "complaint": "负向体验申诉",
+              "eval_appeal": "差评申诉", "eval_report": "差评举报", "eval_reply": "评价回复"}
+
+
+def hist_set_result(kind, sn, status, raw, cfg=None):
+    """回查到的平台审核结果记进处理记录: res = 通过/驳回/审核中, res_raw = 页面原文(短)"""
+    with HIST_LOCK:
+        d = _hist_load()
+        rec = d.setdefault(_hist_shop(cfg), {}).setdefault(kind, {}).get(sn)
+        if rec is None:
+            return
+        rec["res"] = status or "没认出"
+        rec["res_raw"] = (raw or "")[:80]
+        rec["res_at"] = time.strftime("%m-%d %H:%M")
+        try:
+            tmp = HIST_PATH + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as fh:
+                json.dump(d, fh, ensure_ascii=False, indent=1)
+            os.replace(tmp, HIST_PATH)
+        except Exception as e:
+            push_log("  处理记录没写上: " + str(e)[:80])
+
+
+def hist_rows(cfg=None):
+    """本店所有记录摊平成一行一条, 新的在前"""
+    rows = []
+    for kind, recs in hist_table(cfg).items():
+        for sn, rec in recs.items():
+            rows.append({"kind": kind, "kindName": KIND_NAMES.get(kind, kind), "sn": sn,
+                         "dry": rec.get("dry", ""), "ok": rec.get("ok", ""),
+                         "res": rec.get("res", ""), "res_raw": rec.get("res_raw", ""), "res_at": rec.get("res_at", "")})
+    rows.sort(key=lambda r: (r["ok"] or r["dry"]), reverse=True)
+    return rows
+
+
+def hist_stats(rows):
+    """按类型统计: 提交几单, 通过/驳回/审核中/没查到; 通过率 = 通过 / (通过 + 驳回)"""
+    out = {}
+    for r in rows:
+        if not r["ok"]:
+            continue
+        s = out.setdefault(r["kind"], {"kind": r["kind"], "name": r["kindName"], "sent": 0,
+                                       "pass": 0, "reject": 0, "wait": 0, "unknown": 0})
+        s["sent"] += 1
+        if r["kind"] == "eval_reply":
+            continue   # 回复没有审核结果, 只算提交数
+        key = {"通过": "pass", "驳回": "reject", "审核中": "wait"}.get(r["res"], "unknown")
+        s[key] += 1
+    for s in out.values():
+        done = s["pass"] + s["reject"]
+        s["rate"] = round(100.0 * s["pass"] / done) if done else None
+    order = list(KIND_NAMES)
+    return sorted(out.values(), key=lambda s: order.index(s["kind"]) if s["kind"] in order else 99)
+
+
+def j_hist(payload=None):
+    cfg = read_ini()
+    rows = hist_rows(cfg)
+    return {"ok": True, "rows": rows, "stats": hist_stats(rows), "shop": _hist_shop(cfg)}
+
+
+def j_check_results(pw, payload):
+    """回查: 已提交、还没出最终结果(通过/驳回)的单, 去平台对一下现在的状态"""
+    cfg = read_ini()
+    page, _ok = _page_ready(pw, cfg)
+    if not _ok:
+        return {"ok": False, "msg": "浏览器被关闭或未登录: 请点「登录商家后台」重新打开并扫码"}
+    table = hist_table(cfg)
+    todo = {k: [sn for sn, rec in recs.items() if rec.get("ok") and rec.get("res") not in FINAL]
+            for k, recs in table.items()}
+    todo = {k: v for k, v in todo.items() if v and k != "eval_reply"}   # 评价回复没有审核结果
+    if not todo:
+        push_log("回查: 没有需要回查的单(提交过的都已经有结果了)")
+        return dict(j_hist(), checked=0, found=0)
+    push_log("回查开始: " + ", ".join("%s %d" % (KIND_NAMES.get(k, k), len(v)) for k, v in todo.items()))
+    found = checked = 0
+    appeal_sns = set(todo.get("appeal_货款申诉", []) + todo.get("appeal_运费申诉", []))
+    if appeal_sns:
+        got = core.fetch_appeal_results(page, appeal_sns)
+        for k in ("appeal_货款申诉", "appeal_运费申诉"):
+            for sn in todo.get(k, []):
+                checked += 1
+                if sn in got:
+                    found += 1
+                    hist_set_result(k, sn, got[sn]["status"], got[sn]["raw"], cfg)
+    if todo.get("complaint"):
+        got = core.fetch_complaint_results(page, todo["complaint"])
+        for sn in todo["complaint"]:
+            checked += 1
+            if sn in got:
+                found += 1
+                hist_set_result("complaint", sn, got[sn]["status"], got[sn]["raw"], cfg)
+    ev = todo.get("eval_report", []) + todo.get("eval_appeal", [])
+    if ev:
+        days = cfg.get("举报", {}).get("days") or "90"
+        rows = core.fetch_reviews(page, 10, want=["1", "2"], need=0, days=days)
+        by = {str(r.get("orderSn") or ""): r for r in rows}
+        for k in ("eval_report", "eval_appeal"):
+            for sn in todo.get(k, []):
+                checked += 1
+                if sn in by:
+                    found += 1
+                    rr = core.review_result(by[sn])
+                    hist_set_result(k, sn, rr["status"], rr["raw"], cfg)
+    push_log("回查完成: 查了 %d 条, 在平台上对上 %d 条" % (checked, found))
+    return dict(j_hist(), checked=checked, found=found)
+
+
+# ---- 导出 Excel: 不依赖第三方库, 直接写 xlsx(就是几个 xml 打成 zip)
+EXPORT_DIR = os.path.join(ROOT, "导出")
+
+
+def _xml(s):
+    s = str(s if s is not None else "")
+    s = "".join(ch for ch in s if ch in "\t\n\r" or ord(ch) >= 32)
+    return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;")
+
+
+def _col(i):
+    s = ""
+    i += 1
+    while i:
+        i, r = divmod(i - 1, 26)
+        s = chr(65 + r) + s
+    return s
+
+
+def write_xlsx(path, sheets):
+    """sheets: [(名字, [[单元格...], ...]), ...]; 第一行当表头加粗; 数字原样写成数字"""
+    import zipfile
+    def cell(ref, v, style):
+        st = ' s="1"' if style else ""
+        if isinstance(v, (int, float)) and not isinstance(v, bool):
+            return '<c r="%s"%s><v>%s</v></c>' % (ref, st, v)
+        return '<c r="%s" t="inlineStr"%s><is><t xml:space="preserve">%s</t></is></c>' % (ref, st, _xml(v))
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("[Content_Types].xml",
+                   '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+                   '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+                   '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+                   '<Default Extension="xml" ContentType="application/xml"/>'
+                   '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>'
+                   '<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>'
+                   + "".join('<Override PartName="/xl/worksheets/sheet%d.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>' % (i + 1)
+                             for i in range(len(sheets))) + '</Types>')
+        z.writestr("_rels/.rels",
+                   '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+                   '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+                   '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>'
+                   '</Relationships>')
+        z.writestr("xl/workbook.xml",
+                   '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+                   '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
+                   'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>'
+                   + "".join('<sheet name="%s" sheetId="%d" r:id="rId%d"/>' % (_xml(n[:31]), i + 1, i + 1)
+                             for i, (n, _r) in enumerate(sheets)) + '</sheets></workbook>')
+        z.writestr("xl/_rels/workbook.xml.rels",
+                   '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+                   '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+                   + "".join('<Relationship Id="rId%d" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet%d.xml"/>' % (i + 1, i + 1)
+                             for i in range(len(sheets)))
+                   + '<Relationship Id="rId%d" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>' % (len(sheets) + 1)
+                   + '</Relationships>')
+        z.writestr("xl/styles.xml",
+                   '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+                   '<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+                   '<fonts count="2"><font><sz val="11"/><name val="等线"/></font><font><b/><sz val="11"/><name val="等线"/></font></fonts>'
+                   '<fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills>'
+                   '<borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>'
+                   '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>'
+                   '<cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>'
+                   '<xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"/></cellXfs>'
+                   '<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>')
+        for i, (_n, rows) in enumerate(sheets):
+            width = max([len(r) for r in rows] or [1])
+            cols = "".join('<col min="%d" max="%d" width="%d" customWidth="1"/>' % (c + 1, c + 1, 24 if c < 2 else 16)
+                           for c in range(width))
+            body = "".join('<row r="%d">%s</row>' % (ri + 1, "".join(cell(_col(ci) + str(ri + 1), v, ri == 0)
+                                                                     for ci, v in enumerate(r)))
+                           for ri, r in enumerate(rows))
+            z.writestr("xl/worksheets/sheet%d.xml" % (i + 1),
+                       '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+                       '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+                       '<sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>'
+                       '<cols>%s</cols><sheetData>%s</sheetData></worksheet>' % (cols, body))
+
+
+def j_export(payload=None):
+    cfg = read_ini()
+    rows = hist_rows(cfg)
+    if not rows:
+        return {"ok": False, "msg": "还没有处理记录, 先演练或提交几单"}
+    detail = [["类型", "订单号/工单号", "演练时间", "提交时间", "平台结果", "页面原文", "回查时间"]]
+    for r in rows:
+        detail.append([r["kindName"], r["sn"], r["dry"], r["ok"], r["res"], r["res_raw"], r["res_at"]])
+    stat_rows = [["类型", "提交", "通过", "驳回", "审核中", "没查到", "通过率"]]
+    for s in hist_stats(rows):
+        stat_rows.append([s["name"], s["sent"], s["pass"], s["reject"], s["wait"], s["unknown"],
+                          ("%d%%" % s["rate"]) if s["rate"] is not None else "—"])
+    day = {}
+    for r in rows:
+        if r["ok"]:
+            d = r["ok"].split(" ")[0]
+            day.setdefault((d, r["kindName"]), 0)
+            day[(d, r["kindName"])] += 1
+    by_day = [["日期(月-日)", "类型", "提交单数"]] + [[d, k, n] for (d, k), n in sorted(day.items(), reverse=True)]
+    os.makedirs(EXPORT_DIR, exist_ok=True)
+    mall = re.sub(r'[\\/:*?"<>|\s]+', "", cfg.get("店铺", {}).get("name", "")) or "本店"
+    name = "处理记录_%s_%s.xlsx" % (mall[:20], time.strftime("%Y%m%d_%H%M"))
+    write_xlsx(os.path.join(EXPORT_DIR, name), [("明细", detail), ("统计", stat_rows), ("按天", by_day)])
+    push_log("已导出: 导出\\" + name + " (%d 条)" % (len(rows)))
+    return {"ok": True, "name": name, "folder": "导出", "count": len(rows)}
+
+
+def reveal_exports():
+    """只打开安装目录下固定的「导出」文件夹"""
+    os.makedirs(EXPORT_DIR, exist_ok=True)
+    if os.environ.get("FLY_NO_REVEAL") == "1":
+        return {"ok": True}
+    try:
+        if os.name == "nt":
+            os.startfile(EXPORT_DIR)   # noqa
+        else:
+            subprocess.Popen(["xdg-open", EXPORT_DIR])
+        return {"ok": True}
+    except Exception as e:
+        return {"ok": False, "msg": str(e)[:120]}
+
+
+# ================= 话术模板 =================
+TPL_PATH = os.path.join(ROOT, "_data", "话术模板.json")
+TPL_SCENES = ["货款申诉", "运费申诉", "负向体验申诉", "差评申诉", "差评举报", "评价回复"]
+
+
+def _tpl_seed():
+    """第一次打开: 把 设置.ini 里现在用的话术变成模板, 一套一条"""
+    cfg = read_ini()
+    a, r = cfg.get("申诉", {}), cfg.get("举报", {})
+    src = [("货款申诉", "", a.get("msg_货款", "")), ("运费申诉", "", a.get("msg_运费", "")),
+           ("负向体验申诉", a.get("complain_reason", ""), a.get("msg_complain", "")),
+           ("差评申诉", r.get("negative_reason", ""), r.get("negative_text", "")),
+           ("差评举报", r.get("type", ""), r.get("msg", "")),
+           ("评价回复", "", r.get("reply_msg", ""))]
+    out = []
+    for scene, reason, text in src:
+        for i, t in enumerate([x.strip() for x in text.split("|||") if x.strip()]):
+            out.append({"id": "%s-%d" % (scene, i + 1), "scene": scene, "name": "原来的话术" + ("" if i == 0 else str(i + 1)),
+                        "reason": reason, "text": t})
+    return out
+
+
+def tpl_load():
+    try:
+        with open(TPL_PATH, encoding="utf-8") as fh:
+            d = json.load(fh)
+        if isinstance(d, list):
+            return d
+    except Exception:
+        pass
+    return _tpl_seed()
+
+
+def tpl_save(items):
+    clean, seen = [], set()
+    for it in (items or [])[:200]:
+        if not isinstance(it, dict):
+            continue
+        scene = str(it.get("scene") or "")
+        text = str(it.get("text") or "").strip()
+        if scene not in TPL_SCENES or not text:
+            continue
+        tid = str(it.get("id") or "")[:40] or "t%d" % (len(clean) + 1)
+        if tid in seen:
+            tid = tid + "_%d" % len(clean)
+        seen.add(tid)
+        clean.append({"id": tid, "scene": scene, "name": (str(it.get("name") or "").strip() or "未命名")[:30],
+                      "reason": str(it.get("reason") or "").strip()[:30],
+                      "text": " ".join(text.splitlines())[:500]})
+    os.makedirs(os.path.dirname(TPL_PATH), exist_ok=True)
+    tmp = TPL_PATH + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(clean, fh, ensure_ascii=False, indent=1)
+    os.replace(tmp, TPL_PATH)
+    return clean
+
+
+# ================= 提醒: 只发到你在设置里填的企业微信 / 飞书机器人 =================
+HOOK_PREFIX = {
+    "wecom": ("https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=",),
+    "feishu": ("https://open.feishu.cn/open-apis/bot/v2/hook/", "https://open.larksuite.com/open-apis/bot/v2/hook/"),
+}
+
+
+def hook_ok(kind, url):
+    url = (url or "").strip()
+    return bool(url) and any(url.startswith(p) for p in HOOK_PREFIX[kind]) and not re.search(r"\s", url)
+
+
+def _post_json(url, body, timeout=8):
+    import urllib.request
+    req = urllib.request.Request(url, data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
+                                 headers={"Content-Type": "application/json; charset=utf-8"})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8") or "{}")
+
+
+def notify(text, cfg=None):
+    """发给设置里填了的机器人; 返回 {"wecom": "ok"/错误, ...}; 一个都没填就不发"""
+    cfg = cfg or read_ini()
+    hk = cfg.get("提醒", {})
+    out = {}
+    for kind in ("wecom", "feishu"):
+        url = hk.get(kind, "").strip()
+        if not url:
+            continue
+        if not hook_ok(kind, url):
+            out[kind] = "地址不对, 没发"
+            continue
+        body = ({"msgtype": "text", "text": {"content": text}} if kind == "wecom"
+                else {"msg_type": "text", "content": {"text": text}})
+        try:
+            r = _post_json(url, body)
+            code = r.get("errcode", r.get("code", r.get("StatusCode", 0)))
+            out[kind] = "ok" if code in (0, None) else "失败: %s" % (r.get("errmsg") or r.get("msg") or code)
+        except Exception as e:
+            out[kind] = "失败: " + str(e)[:60]
+    if out:
+        push_log("提醒已发: " + ", ".join("%s %s" % ({"wecom": "企业微信", "feishu": "飞书"}[k], v) for k, v in out.items()))
+    return out
+
+
+# ================= 定时: 每天定点演练(只演练不提交) + 新差评提醒 =================
+SCHED_PATH = os.path.join(ROOT, "_data", "定时.json")
+SCHED_LOCK = threading.Lock()
+IDLE_SECONDS = 300   # 你最近 5 分钟在点工作台, 定时任务就往后等, 不打断你
+
+
+def _sched_load():
+    try:
+        with open(SCHED_PATH, encoding="utf-8") as fh:
+            d = json.load(fh)
+        return d if isinstance(d, dict) else {}
+    except Exception:
+        return {}
+
+
+def _sched_save(d):
+    with SCHED_LOCK:
+        os.makedirs(os.path.dirname(SCHED_PATH), exist_ok=True)
+        tmp = SCHED_PATH + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(d, fh, ensure_ascii=False, indent=1)
+        os.replace(tmp, SCHED_PATH)
+
+
+def sched_cfg(cfg=None):
+    t = (cfg or read_ini()).get("定时", {})
+    tm = (t.get("dry_time") or "").strip().replace("：", ":")
+    if not re.match(r"^([01]?\d|2[0-3]):[0-5]\d$", tm):
+        tm = ""
+    items = [x for x in re.split(r"[,，\s]+", t.get("dry_items", "appeal,complaint")) if x in ("appeal", "complaint")]
+    try:
+        watch = max(0, int(t.get("watch_minutes", "0") or 0))
+    except Exception:
+        watch = 0
+    if watch and watch < 30:
+        watch = 30   # 最快半小时看一次, 免得一直刷评价页
+    try:
+        wdays = max(1, min(30, int(t.get("watch_days", "3") or 3)))
+    except Exception:
+        wdays = 3
+    return {"dry_time": tm, "dry_items": items, "dry_notify": t.get("dry_notify", "1") != "0",
+            "watch_minutes": watch, "watch_days": wdays}
+
+
+def practice_dry(pw):
+    """定时演练: 只演练, 不提交. 先刷新列表, 跳过之前已提交过的, 每轮上限照设置"""
+    cfg = read_ini()
+    sc = sched_cfg(cfg)
+    lines = []
+    if "appeal" in sc["dry_items"]:
+        kind = cfg.get("申诉", {}).get("kind", "货款申诉")
+        lst = j_appeals(pw)
+        if not lst.get("ok"):
+            lines.append("售后申诉: 没跑成(%s)" % lst.get("msg", "")[:40])
+        else:
+            all_sn = [r["orderSn"] for r in lst["rows"]]
+            todo = [sn for sn in all_sn if not hist_done("appeal_" + kind, sn, cfg)]
+            if todo:
+                r = j_appeals_run(pw, {"orders": todo, "kind": kind, "dry": True})
+                lines.append("%s: 可申诉 %d 单, 演练通过 %d 单, 失败 %d 单%s" % (
+                    kind, len(all_sn), r.get("done", 0), r.get("fail", 0),
+                    ("(之前已提交过 %d 单没演练)" % (len(all_sn) - len(todo))) if len(todo) < len(all_sn) else ""))
+            else:
+                lines.append("%s: 可申诉 %d 单, 都已经提交过" % (kind, len(all_sn)))
+    if "complaint" in sc["dry_items"] and not stop_wanted():
+        lst = j_complaints(pw, {})
+        if not lst.get("ok"):
+            lines.append("负向体验申诉: 没跑成(%s)" % lst.get("msg", "")[:40])
+        else:
+            all_t = [r["ticketSn"] for r in lst["rows"]]
+            todo = [t for t in all_t if not hist_done("complaint", t, cfg)]
+            if todo:
+                r = j_complaints_run(pw, {"tickets": todo, "dry": True})
+                lines.append("负向体验申诉: 可申诉 %d 条, 演练通过 %d 条, 失败 %d 条" % (len(all_t), r.get("done", 0), r.get("fail", 0)))
+            else:
+                lines.append("负向体验申诉: 可申诉 %d 条, 都已经提交过" % len(all_t))
+    return lines
+
+
+def watch_reviews(pw):
+    """看一次近几天的 1~2 星差评, 有新的就提醒. 第一次只记下现有的, 不提醒"""
+    cfg = read_ini()
+    sc = sched_cfg(cfg)
+    page, _ok = _page_ready(pw, cfg)
+    if not _ok:
+        return {"ok": False, "msg": "未登录"}
+    rows = core.fetch_reviews(page, 2, want=["1", "2"], need=0, days=str(sc["watch_days"]))
+    bad = [r for r in rows if str(r.get("descScore")) in ("1", "2") and r.get("orderSn")]
+    d = _sched_load()
+    shop = _hist_shop(cfg)
+    seen = d.setdefault("seen", {})
+    first = shop not in seen
+    old = set(seen.get(shop, []))
+    new = [r for r in bad if str(r["orderSn"]) not in old]
+    seen[shop] = (list(old) + [str(r["orderSn"]) for r in new])[-2000:]
+    d["last_watch"] = time.strftime("%m-%d %H:%M")
+    _sched_save(d)
+    if first:
+        push_log("差评提醒: 第一次检查, 现有 %d 条差评只记下不提醒, 以后有新的再提醒" % len(bad))
+        return {"ok": True, "new": 0, "first": True}
+    if new:
+        mall = cfg.get("店铺", {}).get("name", "") or "店铺"
+        parts = ["【%s】新差评 %d 条" % (mall, len(new))]
+        for r in new[:10]:
+            parts.append("%s星 | %s | %s | %s" % (r.get("descScore"), str(r.get("goodsName") or "")[:20],
+                                                str(r.get("comment") or "（没写文字）")[:40], r.get("orderSn")))
+        if len(new) > 10:
+            parts.append("…另外 %d 条" % (len(new) - 10))
+        parts.append("打开工作台「差评申诉 / 差评举报」处理")
+        push_log("差评提醒: 新差评 %d 条" % len(new))
+        notify("\n".join(parts), cfg)
+    else:
+        push_log("差评提醒: 没有新差评")
+    return {"ok": True, "new": len(new)}
+
+
+def _idle():
+    return (not STATE.get("busy") and JOBS.empty()
+            and time.time() - STATE.get("last_ui", 0) > IDLE_SECONDS)
+
+
+def sched_tick(now=None):
+    """调度器每 20 秒看一次; 返回这次启动了什么(测试用)"""
+    now = now or time.localtime()
+    cfg = read_ini()
+    sc = sched_cfg(cfg)
+    d = _sched_load()
+    today = time.strftime("%Y-%m-%d", now)
+    ran = []
+    if sc["dry_time"] and d.get("last_dry_date") != today and _idle():
+        hh, mm = [int(x) for x in sc["dry_time"].split(":")]
+        mins = now.tm_hour * 60 + now.tm_min - (hh * 60 + mm)
+        if 0 <= mins <= 180:   # 到点后 3 小时内补跑(比如电脑刚开机); 过了就等明天
+            d["last_dry_date"] = today
+            _sched_save(d)
+            STATE["sched"] = "定时演练"
+            push_log("定时演练开始(只演练, 不提交)")
+            try:
+                out = call(practice_dry, timeout=3600)
+                lines = out.get("r") or (["没跑成: " + out.get("e", "")[:60]] if out.get("e") else [])
+            finally:
+                STATE["sched"] = ""
+            d = _sched_load()
+            d["last_dry"] = {"at": time.strftime("%m-%d %H:%M"), "lines": lines}
+            _sched_save(d)
+            for ln in lines:
+                push_log("  " + ln)
+            if sc["dry_notify"] and lines:
+                mall = cfg.get("店铺", {}).get("name", "") or "店铺"
+                notify("【%s】定时演练(只演练没提交)\n%s\n要提交请打开工作台确认" % (mall, "\n".join(lines)), cfg)
+            ran.append("dry")
+    if sc["watch_minutes"] and _idle():
+        last = d.get("last_watch_ts", 0)
+        if time.time() - last >= sc["watch_minutes"] * 60:
+            d = _sched_load()
+            d["last_watch_ts"] = time.time()
+            _sched_save(d)
+            STATE["sched"] = "看新差评"
+            try:
+                call(watch_reviews, timeout=900)
+            finally:
+                STATE["sched"] = ""
+            ran.append("watch")
+    return ran
+
+
+def scheduler():
+    while True:
+        time.sleep(20)
+        try:
+            sched_tick()
+        except Exception as e:
+            push_log("定时任务出错: " + str(e)[:120])
+
+
+def j_sched_status():
+    cfg = read_ini()
+    sc = sched_cfg(cfg)
+    d = _sched_load()
+    hk = cfg.get("提醒", {})
+    return {"ok": True, "cfg": sc, "last_dry_date": d.get("last_dry_date", ""), "last_dry": d.get("last_dry"),
+            "last_watch": d.get("last_watch", ""), "running": STATE.get("sched", ""),
+            "hooks": {k: bool(hk.get(k, "").strip()) for k in ("wecom", "feishu")}}
+
+
+
 # ---------------- HTTP
 def _page():
     try:
@@ -1212,6 +1733,7 @@ class H(BaseHTTPRequestHandler):
                          "id": cfg.get("店铺", {}).get("id", "")},
                 "settings": _public_settings(cfg),
                 "version": VER,
+                "sched": STATE.get("sched", ""),
             })
         return self._send(200, PAGE, "text/html; charset=utf-8")
 
@@ -1226,6 +1748,9 @@ class H(BaseHTTPRequestHandler):
         except Exception:
             payload = {}
         p = self.path
+        if p not in ("/api/sched/status", "/api/hist", "/api/templates", "/api/save", "/api/sched/save",
+                     "/api/notify/test", "/api/hist/export", "/api/hist/reveal", "/api/sniff"):
+            STATE["last_ui"] = time.time()   # 定时任务看这个: 你刚在用浏览器就先不插队
 
         if p == "/api/login":
             fire(j_login)
@@ -1316,14 +1841,74 @@ class H(BaseHTTPRequestHandler):
             return self._send(200, reply(lambda pw: j_finish(pw, payload)))
         if p == "/api/open":
             return self._send(200, reply(lambda pw: j_open(pw, payload)))
+        if p == "/api/hist":
+            return self._send(200, j_hist(payload))
+        if p == "/api/hist/check":
+            return self._send(200, reply(lambda pw: j_check_results(pw, payload)))
+        if p == "/api/hist/export":
+            try:
+                return self._send(200, j_export(payload))
+            except Exception as e:
+                return self._send(200, {"ok": False, "msg": "导出失败: " + str(e)[:120]})
+        if p == "/api/hist/reveal":
+            return self._send(200, reveal_exports())
+        if p == "/api/templates":
+            if payload.get("op") == "save":
+                try:
+                    items = tpl_save(payload.get("items"))
+                except Exception as e:
+                    return self._send(200, {"ok": False, "msg": "保存失败: " + str(e)[:120]})
+                push_log("话术模板已保存(%d 条)" % len(items))
+                return self._send(200, {"ok": True, "items": items, "scenes": TPL_SCENES})
+            return self._send(200, {"ok": True, "items": tpl_load(), "scenes": TPL_SCENES})
+        if p == "/api/sched/status":
+            return self._send(200, j_sched_status())
+        if p == "/api/sched/save":
+            upd = []
+            tm = str(payload.get("dry_time") or "").strip().replace("：", ":")
+            if tm and not re.match(r"^([01]?\d|2[0-3]):[0-5]\d$", tm):
+                return self._send(200, {"ok": False, "msg": "时间要写成 08:30 这样"})
+            upd.append(("定时", "dry_time", tm))
+            items = [x for x in (payload.get("dry_items") or []) if x in ("appeal", "complaint")]
+            upd.append(("定时", "dry_items", ",".join(items)))
+            upd.append(("定时", "dry_notify", "1" if payload.get("dry_notify") else "0"))
+            wm = str(payload.get("watch_minutes") or "0").strip()
+            if not wm.isdigit() or (0 < int(wm) < 30):
+                return self._send(200, {"ok": False, "msg": "看差评的间隔填 0(关) 或 30 以上的分钟数"})
+            upd.append(("定时", "watch_minutes", wm))
+            wd = str(payload.get("watch_days") or "3").strip()
+            if not wd.isdigit() or not (1 <= int(wd) <= 30):
+                return self._send(200, {"ok": False, "msg": "看最近几天的差评: 填 1~30"})
+            upd.append(("定时", "watch_days", wd))
+            for k in ("wecom", "feishu"):
+                v = payload.get(k)
+                if v is None:
+                    continue   # 没改
+                v = str(v).strip()
+                if v and not hook_ok(k, v):
+                    return self._send(200, {"ok": False, "msg": "%s机器人地址不对: 要以 %s 开头" % (
+                        {"wecom": "企业微信", "feishu": "飞书"}[k], HOOK_PREFIX[k][0])})
+                upd.append(("提醒", k, v))
+            patch_ini(upd)
+            push_log("定时和提醒设置已保存")
+            return self._send(200, j_sched_status())
+        if p == "/api/notify/test":
+            cfg = read_ini()
+            if not any(cfg.get("提醒", {}).get(k, "").strip() for k in ("wecom", "feishu")):
+                return self._send(200, {"ok": False, "msg": "还没填机器人地址"})
+            mall = cfg.get("店铺", {}).get("name", "") or "店铺"
+            return self._send(200, {"ok": True, "out": notify("【%s】自动申诉工作台: 测试消息, 收到说明提醒设置好了" % mall, cfg)})
         return self._send(404, {"ok": False, "msg": "no route"})
 
 
 def _public_settings(cfg):
-    """给界面的设置: 不带登录 cookie"""
+    """给界面的设置: 不带登录 cookie, 也不带提醒机器人地址(里面有密钥)"""
     out = {sec: dict(kv) for sec, kv in cfg.items()}
     if "cookie" in out.get("账号", {}):
         out["账号"]["cookie"] = "(已设置)" if out["账号"]["cookie"] else ""
+    for k in ("wecom", "feishu"):
+        if k in out.get("提醒", {}):
+            out["提醒"][k] = "(已设置)" if out["提醒"][k] else ""
     return out
 
 
@@ -1353,6 +1938,7 @@ def main():
     except Exception as e:
         print("清理旧截图失败: " + str(e)[:120])
     threading.Thread(target=worker, daemon=True).start()
+    threading.Thread(target=scheduler, daemon=True).start()
     port = args.port or free_port()
     url = "http://127.0.0.1:%d/" % port
     srv = ThreadingHTTPServer(("127.0.0.1", port), H)

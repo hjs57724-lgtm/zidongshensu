@@ -645,7 +645,8 @@ SECTION_ALIASES = {"account": ("账号", "account"), "appeal": ("申诉", "appea
 
 
 # 登录信息(cookie)和店铺名/ID 存在 设置.local.ini(已在 .gitignore, 不进仓库), 不再写进 设置.ini
-LOCAL_KEYS = {("账号", "cookie"), ("店铺", "name"), ("店铺", "id")}
+LOCAL_KEYS = {("账号", "cookie"), ("店铺", "name"), ("店铺", "id"),
+              ("提醒", "wecom"), ("提醒", "feishu")}   # 提醒机器人地址里带密钥, 也只存本地
 
 
 def local_ini_path(path):
@@ -1678,6 +1679,193 @@ def fetch_reviews(page, max_pages=5, want=None, need=0, days=None):
     else:
         say("评价 %d 条 (totalRows=%s, 翻了 %d 页)" % (len(rows), total, min(pages, len(captured)) or 0))
     return rows
+
+
+# ---------------- 回查审核结果: 提交过的单, 平台最后是通过还是驳回
+# 只看页面/接口里的状态文字, 认不出来的一律记「没认出」, 不瞎猜
+_REJECT_RE = re.compile("驳回|不通过|未通过|失败|拒绝|不成立|无效|已关闭")
+_PASS_RE = re.compile("通过|成功|成立|已撤销|已删除")
+_WAIT_RE = re.compile("审核中|处理中|待审核|待处理|申诉中|进行中|已提交")
+
+
+def classify_status(texts):
+    """texts: 状态相关的文字; 返回 通过 / 驳回 / 审核中 / ''(没认出)"""
+    t = " ".join(str(x) for x in texts if x not in (None, ""))
+    if not t:
+        return ""
+    if _REJECT_RE.search(t):
+        return "驳回"
+    if _WAIT_RE.search(t):
+        return "审核中"
+    if _PASS_RE.search(t):
+        return "通过"
+    return ""
+
+
+_OTHER_KEYS = ("aftersale", "after_sale", "refund", "order", "pay", "ship", "express", "goods", "logistic")
+
+
+def _status_texts(d, only_appeal=False):
+    """从一条记录里挑出和状态有关的字段(只看字段名带 status/state/result/desc 的), 不碰买家信息.
+    售后/退款/订单/物流自己的状态不算(「退款成功」不是申诉通过)"""
+    out = []
+    for k, v in (d or {}).items():
+        kl = str(k).lower()
+        if not any(w in kl for w in ("status", "state", "result", "desc", "audit")):
+            continue
+        if any(w in kl for w in _OTHER_KEYS):
+            continue
+        if only_appeal and not any(w in kl for w in ("appeal", "audit", "complain", "penalty")):
+            continue
+        if isinstance(v, dict):
+            out.extend(_status_texts(v))
+        elif isinstance(v, (str, int)) and not isinstance(v, bool):
+            out.append(v if isinstance(v, str) else "%s=%s" % (k, v))
+    return out
+
+
+def _walk_rows(obj, key, found, depth=0):
+    """在任意 JSON 里找带 key(如 orderSn) 的字典"""
+    if depth > 8:
+        return
+    if isinstance(obj, dict):
+        if obj.get(key):
+            found.append(obj)
+        for v in obj.values():
+            if isinstance(v, (dict, list)):
+                _walk_rows(v, key, found, depth + 1)
+    elif isinstance(obj, list):
+        for v in obj:
+            _walk_rows(v, key, found, depth + 1)
+
+
+def _result_of(row):
+    # 字段名明确是申诉/审核的优先; 没有再看其它状态字段
+    texts = [x for x in _status_texts(row, only_appeal=True) if isinstance(x, str)] or \
+        [x for x in _status_texts(row) if isinstance(x, str)]
+    st = classify_status(texts)
+    raw = " / ".join(sorted({str(x)[:20] for x in _status_texts(row)}))[:80]
+    return {"status": st, "raw": raw}
+
+
+def fetch_appeal_results(page, want, max_pages=5):
+    """售后申诉: 打开申诉页的「申诉记录」, 拦所有带 appeal 的接口, 按订单号对上状态.
+    want = 要查的订单号集合. 返回 {orderSn: {"status", "raw"}}"""
+    want = {str(x) for x in want}
+    caps = []
+
+    def on_resp(r):
+        try:
+            if "appeal" in r.url.lower() and r.request.method in ("GET", "POST"):
+                caps.append(r)
+        except Exception:
+            pass
+
+    page.on("response", on_resp)
+    try:
+        page.goto(APPEAL_LIST_URL, wait_until="domcontentloaded")
+        nap(page, 2500)
+        tab = None
+        for name in ("申诉记录", "申诉历史", "我的申诉", "查看申诉记录"):
+            loc = page.get_by_text(re.compile("^" + name + "$"))
+            if loc.count():
+                tab = name
+                try:
+                    loc.first.click(timeout=6000)
+                    nap(page, 2500)
+                except Exception:
+                    pass
+                break
+        say("回查: " + ("已打开「%s」" % tab if tab else "没找到「申诉记录」入口, 只看当前页"))
+        for _ in range(max(1, int(max_pages)) - 1):
+            nxt = page.get_by_test_id("beast-core-pagination-next")
+            if not nxt.count() or nxt.first.is_disabled():
+                break
+            try:
+                nxt.first.click(timeout=5000)
+                nap(page, 1500)
+            except Exception:
+                break
+    finally:
+        try:
+            page.remove_listener("response", on_resp)
+        except Exception:
+            pass
+    out = {}
+    for r in caps:
+        try:
+            data = resp_json(r)
+        except Exception:
+            continue
+        rows = []
+        _walk_rows(data, "orderSn", rows)
+        for row in rows:
+            sn = str(row.get("orderSn") or "")
+            if sn not in want:
+                continue
+            res = _result_of(row)
+            # 同一单多条记录时, 认出来的优先
+            if sn not in out or (res["status"] and not out[sn]["status"]):
+                out[sn] = res
+    say("回查售后申诉: 要查 %d 单, 对上 %d 单, 认出结果 %d 单" % (
+        len(want), len(out), sum(1 for v in out.values() if v["status"])))
+    return out
+
+
+def fetch_complaint_results(page, want, max_pages=5):
+    """负向体验申诉: 不按「可申诉」筛选, 读全部工单的申诉状态. want = 工单号集合"""
+    want = {str(x) for x in want}
+    caps = []
+
+    def on_resp(r):
+        try:
+            if "colombo/tuju/appealList" in r.url:
+                caps.append(r)
+        except Exception:
+            pass
+
+    page.on("response", on_resp)
+    try:
+        page.goto(COMPLAIN_URL, wait_until="domcontentloaded")
+        nap(page, 3000)
+        for _ in range(max(1, int(max_pages)) - 1):
+            nxt = page.get_by_test_id("beast-core-pagination-next")
+            if not nxt.count() or nxt.first.is_disabled():
+                break
+            try:
+                nxt.first.click(timeout=5000)
+                nap(page, 1500)
+            except Exception:
+                break
+    finally:
+        try:
+            page.remove_listener("response", on_resp)
+        except Exception:
+            pass
+    out = {}
+    for r in caps:
+        try:
+            data = resp_json(r)
+        except Exception:
+            continue
+        for it in ((data.get("result") or {}).get("merchantPenaltyTickets") or []):
+            sn = str(it.get("ticketSn") or "")
+            if sn in want:
+                out[sn] = _result_of(it)
+    say("回查负向体验申诉: 要查 %d 条, 对上 %d 条, 认出结果 %d 条" % (
+        len(want), len(out), sum(1 for v in out.values() if v["status"])))
+    return out
+
+
+def review_result(row):
+    """差评举报 / 差评申诉: 评价列表里 reportResult 的文字就是结果"""
+    rr = (row or {}).get("reportResult")
+    if not isinstance(rr, dict):
+        return {"status": "", "raw": ""}
+    desc = str(rr.get("clientDesc") or rr.get("desc") or "")
+    if "未被举报" in desc:
+        return {"status": "", "raw": desc[:40]}
+    return {"status": classify_status([desc]), "raw": desc[:40]}
 
 
 def report_one(page, cfg, row, dry):
