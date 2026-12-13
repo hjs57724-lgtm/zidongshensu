@@ -523,10 +523,11 @@ def j_appeals_run(pw, payload):
             continue
         r = "error"
         try:
-            r = core.appeal_one(page, cfg, row["raw"], None if amt == "auto" else _num(amt), dry)
-        except core.HumanCheck as e:
-            human = _human_pending("appeal_" + kind, row["orderSn"], e, results)
-            break
+            try:
+                r = core.appeal_one(page, cfg, row["raw"], None if amt == "auto" else _num(amt), dry)
+            except core.HumanCheck as e:
+                human = _human_pending("appeal_" + kind, row["orderSn"], e, results)
+                break
             if r in ("ok", "dry"):
                 ok += 1
             elif r == "fail":
