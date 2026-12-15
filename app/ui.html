@@ -439,6 +439,17 @@ function resultBox(key){
   var r = S.last[key];
   var n = h('div', {cls:'result' + (r ? ' show ' + (r.bad ? 'bad' : 'ok') : '')});
   if(r) add(n, h('div', null, h('div', {cls:'t', text:r.title}), r.detail ? h('div', {cls:'d', text:r.detail}) : null));
+  var m = S.lastMsgs;
+  if(r && m && m.page === key && m.items.length){
+    var box = h('div', {cls:'msgs', style:'margin-top:8px;display:flex;flex-direction:column;gap:6px'});
+    m.items.slice(0, 10).forEach(function(x){
+      box.appendChild(h('div', {style:'font-size:12.5px;line-height:1.6;color:#2b2f38'},
+        h('span', {cls:'pill ' + (x.src === 'AI' ? 'blue' : ''), style:'margin-right:6px', text:x.src === 'AI' ? 'AI 话术' : '模板'}),
+        h('span', {style:'color:#8a919f;margin-right:6px', text:x.sn}), x.msg));
+    });
+    add(n.firstChild, h('div', {cls:'d', style:'margin-top:6px', text:m.dry ? '这一轮填进去的申诉说明（演练没提交）：' : '这一轮提交的申诉说明：'}));
+    add(n.firstChild, box);
+  }
   return n;
 }
 var RES = {done_before:['之前已提交过，跳过','warn'], ok:['已提交','ok'], dry:['演练通过','blue'], skip:['跳过','warn'], fail:['失败','no'], error:['出错','no'], probe:['不在队列','warn'], limit:['次数到上限','warn'], verify:['待人工验证','warn'], manual:['需人工处理','warn']};
@@ -634,7 +645,7 @@ function editAppeal(){
       fld('申诉原因（页面上的原文）', h('input', {type:'text', id:'xReason', value:c.reasonGoods})),
       tplPicker(kind, 'xMsg', null),
       fld((kind === '运费申诉' ? '运费' : '货款') + '申诉话术', h('textarea', {id:'xMsg', rows:5, value:kind === '运费申诉' ? c.msgFreight : c.msgGoods}),
-        '多套话术用 ||| 隔开，每次随机挑一条。可用 {orderSn} 订单号、{goodsSpec} 商品规格、{amount} 金额', true)),
+        '多套话术用 ||| 隔开，每次随机挑一条。可用 {orderSn} 订单号、{goodsSpec} 商品规格、{amount} 金额。在「设置」里打开 AI 话术后，这里是 AI 写不出来时用的兜底模板', true)),
     h('div', {cls:'sec', text:'凭证图片'}),
     h('div', {cls:'grid'},
       fld('图片来源', sel('xPic', [['auto','截售后详情页（默认）'],['folder','按订单号从文件夹取图，找不到再截图'],['none','不上传']], c.picMode), null, true),
@@ -853,6 +864,9 @@ function afterRun(page, key, d, dry, ids, what){
   var dup = results.filter(function(r){ return r.result === 'done_before'; }).length; if(dup) parts.push('之前已提交过 ' + dup);
   if(d.human) parts.push(d.human + ' 1');
   var man = results.filter(function(r){ return r.result === 'manual'; });
+  var said = results.filter(function(r){ return r.msg; });
+  if(said.length) S.lastMsgs = {page:page, dry:dry, items:said.map(function(r){ return {sn:r.sn || r.orderSn, src:r.src, msg:r.msg}; })};
+  else if(S.lastMsgs && S.lastMsgs.page === page) S.lastMsgs = null;
   S.last[page] = {title:what + (dry ? '演练完成：' : '提交完成：') + parts.join('，') + (d.human ? '（有一单' + d.human + '，这一轮先停下了）' : (d.stopped ? '（按你的要求中途停下了）' : '')),
     detail:d.human ? '那一单没有提交，页面在浏览器里留着没关。' + ((results.filter(function(r){ return r.result === 'manual' || r.result === 'verify'; })[0] || {}).msg || '') :
       man.length ? '有 ' + man.length + ' 单需人工处理：' + (man[0].msg || '原因看「运行日志」') :
@@ -948,6 +962,7 @@ function pageSettings(v){
         '例如 2,4 = 每条之间随机等 2~4 秒，最少 1 秒。各页「改设置」里的间隔也是这一项'),
       h('div', {cls:'f'}, h('label', {text:'接口记录器'}), h('div', {cls:'tg'}, sw, h('div', {cls:'help', style:'margin-top:0',
         text:'打开后，刷新列表时会把拼多多接口的请求记进运行日志，用来排查页面改版。平时不用开。'})))))));
+  v.appendChild(aiCard(st));
   var pcOpen = h('input', {type:'checkbox', id:'pcOpen', checked:true});
   v.appendChild(h('div', {cls:'card'}, h('div', {cls:'hd'}, h('h3', {text:'检查申诉页面有没有改版'})), h('div', {cls:'bd'},
     h('p', {style:'margin:0 0 10px;color:#4a505c', text:'拼多多后台改了页面，自动申诉和举报可能就点不到了。点下面的按钮，会挨个打开售后申诉、负向体验申诉、评价管理这几页，看每一步要找的按钮和输入框还在不在，结果写成一个文本文件。'}),
@@ -957,6 +972,57 @@ function pageSettings(v){
   v.appendChild(h('div', {cls:'card'}, h('div', {cls:'hd'}, h('h3', {text:'关于'})), h('div', {cls:'bd'},
     h('div', {cls:'sum'}, h('span', null, h('b', {text:'程序构建时间'}), st.version || '—'),
       h('span', null, h('b', {text:'提示'}), '构建时间不是最新的，关掉窗口重新打开')))));
+}
+
+/* ---------- AI 写申诉话术 ---------- */
+function aiCard(st){
+  var a = (st.settings || {})['AI话术'] || {}, on = function(k){ return String(a[k] == null ? '' : a[k]) === '1'; };
+  var cb = function(id, k, label){ return h('label', {style:'display:flex;gap:8px;align-items:center'}, h('input', {type:'checkbox', id:id, checked:on(k)}), label); };
+  var hasKey = !!a.api_key;
+  return h('div', {cls:'card'}, h('div', {cls:'hd'}, h('h3', {text:'AI 写申诉话术（DeepSeek）'}),
+      h('span', {cls:'tip', text:hasKey ? '密钥已设置' : '还没填密钥，现在用的是模板'}),
+      h('div', {cls:'r'}, h('button', {cls:'btn sm', onclick:testAi}, '测一下'), h('button', {cls:'btn sm pri', onclick:saveAi}, '保存'))),
+    h('div', {cls:'bd'},
+      h('p', {style:'margin:0 0 10px;color:#4a505c', text:'售后申诉时，先读这一单售后详情页上的退货原因、补充描述和协商记录（客服工作台开着的话，也查买家在聊天里关于这单说过的话），交给 DeepSeek 按这一单的情况写申诉说明。写不出来或写得不合格，就用原来的模板。'}),
+      h('p', {style:'margin:0 0 12px;color:#4a505c', text:'发给 DeepSeek 之前，买家姓名、电话、地址、订单号、快递单号、长数字、微信号都换成 [xx]。密钥只存在 设置.local.ini，不进仓库。'}),
+      h('div', {cls:'grid'},
+        fld('DeepSeek 密钥', h('div', {cls:'inl'}, h('input', {type:'password', id:'aiKey', value:'', placeholder:hasKey ? '已设置（留空 = 不改）' : 'sk-…', autocomplete:'off'}),
+          hasKey ? h('button', {cls:'btn sm', type:'button', onclick:function(){ post('/api/save', {ai:{clear_key:true}}).then(function(r){ if(r.ok){ toast('已清除密钥'); loadState(); } }); }}, '清除') : null),
+          '在 platform.deepseek.com 的 API Keys 里创建', true),
+        h('div', {cls:'f wide'}, h('label', {text:'什么时候用'}), h('div', {style:'display:flex;flex-direction:column;gap:6px'},
+          cb('aiOn', 'enabled', '演练时用 AI 写话术（演练会在运行日志里把整段话术写出来给你看）'),
+          cb('aiReal', 'use_in_real', '正式提交也用 AI 话术（先演练看满意了再勾）'),
+          cb('aiKefu', 'use_kefu', '顺带查本机 AI 客服工作台里买家关于这单说过的话（工作台没开就跳过）'))),
+        fld('正式提交里用 AI 的比例（%）', h('input', {type:'text', id:'aiShare', value:a.share || '100'}), '100 = 全用 AI；填 50 就一半 AI 一半模板，「处理记录」里能直接对比两边的通过率'),
+        fld('话术最多几个字', h('input', {type:'text', id:'aiMax', value:a.max_len || '200'}), '40~500'),
+        fld('模型', h('input', {type:'text', id:'aiModel', value:a.model || 'deepseek-chat'}), '一般不用改'),
+        fld('接口地址', h('input', {type:'text', id:'aiBase', value:a.base_url || 'https://api.deepseek.com/v1'}), '一般不用改'))));
+}
+function aiPayload(){
+  var p = {enabled:$('aiOn').checked ? '1' : '0', use_in_real:$('aiReal').checked ? '1' : '0', use_kefu:$('aiKefu').checked ? '1' : '0',
+    share:val('aiShare').trim() || '100', max_len:val('aiMax').trim() || '200', model:val('aiModel').trim() || 'deepseek-chat',
+    base_url:val('aiBase').trim() || 'https://api.deepseek.com/v1'};
+  var k = val('aiKey').trim(); if(k) p.api_key = k;
+  return p;
+}
+function aiCheck(p){
+  if(!/^\d+$/.test(p.share) || +p.share > 100){ toast('比例填 0~100'); return false; }
+  if(!/^\d+$/.test(p.max_len) || +p.max_len < 40 || +p.max_len > 500){ toast('字数填 40~500'); return false; }
+  if(!/^https?:\/\//.test(p.base_url)){ toast('接口地址要以 https:// 开头'); return false; }
+  return true;
+}
+function saveAi(){
+  var p = aiPayload(); if(!aiCheck(p)) return;
+  post('/api/save', {ai:p}).then(function(r){ toast(r.ok ? '已保存' : '保存失败'); if(r.ok) loadState(); });
+}
+function testAi(){
+  var p = aiPayload(); if(!aiCheck(p)) return;
+  busy(true, '正在让 DeepSeek 写一段试试');
+  post('/api/ai/test', {ai:p}).then(function(d){
+    busy(false);
+    if(!d.ok){ info('没写出来', [d.msg || '未知错误']); return; }
+    info('DeepSeek 写的（用一单编出来的情况测的：七天无理由退货，买家说尺码偏小）', [d.text]);
+  }).catch(function(){ busy(false); info('没写出来', ['控制台没有回应，看一下运行日志。']); });
 }
 
 function pageCheck(openForms){
@@ -1097,6 +1163,14 @@ function pageHist(v){
       h('div', {cls:'c-num no', text:String(s.reject)}), h('div', {cls:'c-num', text:String(s.wait)}), h('div', {cls:'c-num', text:String(s.unknown)}),
       h('div', {cls:'c-num', style:'font-weight:600', text:s.rate == null ? '—' : s.rate + '%'})));
   });
+  (d.stats || []).forEach(function(s){
+    ['AI', '模板'].forEach(function(src){ var b = (s.by_src || {})[src]; if(!b) return;
+      tb.appendChild(h('div', {cls:'row'}, h('div', {cls:'c-txt', style:'padding-left:18px;color:#4a505c', text:'└ ' + s.name + '（' + (src === 'AI' ? 'AI 话术' : '模板') + '）'}),
+        h('div', {cls:'c-num', text:String(b.sent)}), h('div', {cls:'c-num ok', text:String(b.pass)}), h('div', {cls:'c-num no', text:String(b.reject)}),
+        h('div', {cls:'c-num', text:String(b.wait)}), h('div', {cls:'c-num', text:String(b.unknown)}),
+        h('div', {cls:'c-num', style:'font-weight:600', text:b.rate == null ? '—' : b.rate + '%'})));
+    });
+  });
   v.appendChild(h('div', {cls:'card'}, h('div', {cls:'hd'}, h('h3', {text:'按类型的通过率'}),
     h('span', {cls:'tip', text:'回查按平台页面上的状态文字判断，第一次用请到后台核对几单'})), tb));
   var kinds = [['', '全部']].concat((d.stats || []).map(function(s){ return [s.kind, s.name]; }));
@@ -1108,7 +1182,7 @@ function pageHist(v){
   rows.slice(0, 300).forEach(function(r){
     var res = r.res ? h('span', {cls:'pill ' + (RES_PILL[r.res] || ''), title:r.res_raw ? '页面原文：' + r.res_raw + (r.res_at ? '（' + r.res_at + ' 回查）' : '') : '', text:r.res})
       : h('span', {cls:'pill', text:r.kind === 'eval_reply' ? (r.ok ? '已回复' : '只演练过') : (r.ok ? '还没回查' : '只演练过')});
-    lb.appendChild(h('div', {cls:'row'}, h('div', {cls:'c-kind', text:r.kindName}), h('div', {cls:'c-sn', title:r.sn, text:r.sn}),
+    lb.appendChild(h('div', {cls:'row'}, h('div', {cls:'c-kind'}, r.kindName, r.src ? h('span', {cls:'sub', title:r.msg || '', text:r.src === 'AI' ? 'AI 话术' : '模板话术'}) : null), h('div', {cls:'c-sn', title:r.sn, text:r.sn}),
       h('div', {cls:'c-txt'}, r.ok ? '提交 ' + r.ok : '演练 ' + r.dry, r.ok && r.dry ? h('span', {cls:'sub', text:'演练 ' + r.dry}) : null), h('div', {cls:'c-st'}, res)));
   });
   v.appendChild(h('div', {cls:'card'}, h('div', {cls:'hd'}, h('h3', {text:'明细'}), h('span', {cls:'tip', text:rows.length > 300 ? '只显示最近 300 条，全部在导出的 Excel 里' : rows.length + ' 条'}),

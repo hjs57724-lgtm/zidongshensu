@@ -312,6 +312,21 @@ FORM_JS = r"""(rootSel) => {
 }"""
 
 
+def note_case_labels(rep, page):
+    """AI 话术要读的字段在不在详情页上: 只记标签名和有没有内容, 不记内容"""
+    import ai_msg
+    try:
+        text = page.evaluate("() => (document.body && document.body.innerText || '').slice(0, 30000)")
+    except Exception as e:
+        rep.note("AI 话术: 读详情页文字失败 " + str(e)[:40])
+        return
+    case = ai_msg.parse_case(text)
+    got = [k for k in ai_msg.CASE_LABELS if case["fields"].get(k)]
+    heads = [hd for hd in ai_msg.HIST_HEADS if hd in text]
+    rep.note("AI 话术要读的字段: 认出 %s; 记录类标题: %s (协商记录读到 %d 行); 只记名字不记内容" % (
+        "、".join(got) or "一个都没认出 ← AI 话术会退回模板", "、".join(heads) or "没有", len(case["history"])))
+
+
 def note_form(rep, fp, root=None):
     try:
         d = fp.evaluate(FORM_JS, root)
@@ -515,6 +530,7 @@ def check_appeals(page, rep, open_forms, log):
             rep.check("截图凭证", "截图区域 #pdd-app-skeleton-main-content", detail, "css",
                       "#pdd-app-skeleton-main-content", need=False)
             rep.snap("详情页", detail)
+            note_case_labels(rep, detail)
             if open_forms and (nb or nt):
                 i = len(spy2.urls)
                 tgt = detail.get_by_role("button", name="维权申诉")

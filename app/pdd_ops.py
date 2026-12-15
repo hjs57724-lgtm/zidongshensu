@@ -19,6 +19,10 @@ os.environ["TMPDIR"] = _TMP
 
 from playwright.sync_api import sync_playwright, TimeoutError as PWTimeout
 
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
+import ai_msg   # noqa: E402  AI 话术(DeepSeek), 只用标准库
+
 BASE = "https://mms.pinduoduo.com"
 APPEAL_LIST_URL = BASE + "/orders/appeals/aftersale/order?from=list"
 EVAL_URL = BASE + "/goods/evaluation/index"
@@ -992,6 +996,24 @@ def build_message(raw, ctx):
     return tpl.strip()
 
 
+def pick_message(a, kind, order_sn, spec, price, dry):
+    """AI 话术能用就用 AI(按这一单的情况写), 否则用模板; 返回 (话术, 来源 AI/模板)"""
+    tpl = a.get("msg_货款") if str(kind).startswith("货款") else a.get("msg_运费")
+    ai = a.get("_ai") or {}
+    use, why = ai_msg.want_ai(ai, dry)
+    if use:
+        case = a.get("_case") or {"fields": {}, "history": []}
+        if str(ai.get("use_kefu", "1")).strip() == "1" and not case.get("chat"):
+            case["chat"] = ai_msg.kefu_chat(order_sn, ai.get("kefu_port"), say)
+        text, why = ai_msg.write(ai, case, kind, price, tpl, say)
+        if text:
+            return text, "AI"
+        say("  AI 话术没用上(%s), 改用模板" % why)
+    elif ai and why not in ("AI 话术没打开",):
+        say("  话术用模板: " + why)
+    return build_message(tpl, {"orderSn": order_sn, "goodsSpec": spec, "amount": price}), "模板"
+
+
 def say(*a):
     msg = " ".join(str(x) for x in a)
     print("[飞鸟复刻]", msg, flush=True)
@@ -1008,7 +1030,8 @@ SECTION_ALIASES = {"account": ("账号", "account"), "appeal": ("申诉", "appea
 
 # 登录信息(cookie)和店铺名/ID 存在 设置.local.ini(已在 .gitignore, 不进仓库), 不再写进 设置.ini
 LOCAL_KEYS = {("账号", "cookie"), ("店铺", "name"), ("店铺", "id"),
-              ("提醒", "wecom"), ("提醒", "feishu")}   # 提醒机器人地址里带密钥, 也只存本地
+              ("提醒", "wecom"), ("提醒", "feishu"),   # 提醒机器人地址里带密钥, 也只存本地
+              ("AI话术", "api_key")}                   # DeepSeek 密钥只存本地
 
 
 def local_ini_path(path):
@@ -1808,11 +1831,14 @@ def appeal_fill_submit(page, cfg, item, amount, dry, order_sn=None, spec=None, k
         if not ta.count():
             ta = form.locator("textarea")
         if ta.count():
-            text = build_message(a.get("msg_货款") if kind.startswith("货款") else a.get("msg_运费"),
-                                 {"orderSn": order_sn, "goodsSpec": spec, "amount": price})
+            text, src = pick_message(a, kind, order_sn, spec, price, dry)
+            a["_msg_src"], a["_msg_text"] = src, text
             ta.first.fill(text)
             if (ta.first.input_value() or "").strip():
-                say("  ok 话术: " + text[:50])
+                if dry:
+                    say("  ok 话术(%s): %s" % (src, text))   # 演练把整段写出来给你看
+                else:
+                    say("  ok 话术(%s): %s" % (src, text[:50]))
             else:
                 problems.append("说明没填上")
         else:
@@ -1927,6 +1953,13 @@ def appeal_one(page, cfg, item, amount, dry):
     keep = False
     try:
         wait_human(work, order_sn, "打开售后详情时")
+        # 申诉说明要用 AI 写时, 先把这一单的退货原因和协商记录读下来(只读页面文字)
+        a["_case"] = None
+        if (a.get("_ai") or {}).get("api_key") and str((a.get("_ai") or {}).get("enabled", "1")) == "1":
+            a["_case"] = ai_msg.read_case(work, say)
+            f = a["_case"]["fields"]
+            say("  读到售后情况: %s | 协商记录 %d 行" % (
+                "、".join(k for k in f) or "没认出原因字段", len(a["_case"]["history"])))
         # 2) 截图(凭证) + 点「维权申诉」并拦 checkAppeal
         shot_sel = a.get("shot_selector") or "#pdd-app-skeleton-main-content"
         shot = shot_payload(work, shot_sel) if (a.get("pic_mode", "auto").lower() != "none") else None
