@@ -361,7 +361,7 @@ function initCfg(st){
     delay: acc.delay || a.delay || '2,4',
     amount: a.amount || 'auto', max: a.max || '3', reasonGoods: a.reason_goods || '非以上申诉原因',
     msgGoods: (a['msg_货款'] || '').trim() || DEF.msgGoods, msgFreight: (a['msg_运费'] || '').trim() || DEF.msgFreight,
-    picMode: a.pic_mode || 'auto', picDir: a.pic_dir == null ? 'pics' : a.pic_dir, picMax: a.pic_max || '3',
+    picMode: a.pic_mode || 'auto', picDir: a.pic_dir == null ? 'pics' : a.pic_dir, picMax: a.pic_max || '3', stepDelay: a.step_delay || '1,3',
     cPages: a.complain_pages || '3', cMax: a.complain_max || '3', cReason: a.complain_reason || '', cText: (a.msg_complain || '').trim() || DEF.cText,
     scores: r.scores == null ? '1,2' : r.scores, days: r.days || '90', pages: r.pages || '3',
     rMax: r.max || '3', nMax: r.negative_max || '3', replyMax: r.reply_max || '10',
@@ -443,11 +443,15 @@ function resultBox(key){
   if(r && m && m.page === key && m.items.length){
     var box = h('div', {cls:'msgs', style:'margin-top:8px;display:flex;flex-direction:column;gap:6px'});
     m.items.slice(0, 10).forEach(function(x){
-      box.appendChild(h('div', {style:'font-size:12.5px;line-height:1.6;color:#2b2f38'},
+      if(x.picks && x.picks.length) box.appendChild(h('div', {style:'font-size:12.5px;line-height:1.6;color:#2b2f38'},
+        h('span', {cls:'pill ' + (x.psrc === 'AI' ? 'blue' : ''), style:'margin-right:6px', text:x.psrc === 'AI' ? 'AI 选的' : '按设置选'}),
+        h('span', {style:'color:#8a919f;margin-right:6px', text:x.sn}),
+        x.picks.map(function(p){ return p.field + '：' + p.text + (p.why && p.why !== '设置' ? '（' + p.why + '）' : ''); }).join('；')));
+      if(x.msg) box.appendChild(h('div', {style:'font-size:12.5px;line-height:1.6;color:#2b2f38'},
         h('span', {cls:'pill ' + (x.src === 'AI' ? 'blue' : ''), style:'margin-right:6px', text:x.src === 'AI' ? 'AI 话术' : '模板'}),
         h('span', {style:'color:#8a919f;margin-right:6px', text:x.sn}), x.msg));
     });
-    add(n.firstChild, h('div', {cls:'d', style:'margin-top:6px', text:m.dry ? '这一轮填进去的申诉说明（演练没提交）：' : '这一轮提交的申诉说明：'}));
+    add(n.firstChild, h('div', {cls:'d', style:'margin-top:6px', text:m.dry ? '这一轮选的选项和填进去的申诉说明（演练没提交）：' : '这一轮提交时选的选项和申诉说明：'}));
     add(n.firstChild, box);
   }
   return n;
@@ -654,7 +658,8 @@ function editAppeal(){
     h('div', {cls:'sec', text:'节奏'}),
     h('div', {cls:'grid'},
       fld('每轮最多处理几单', h('input', {type:'text', id:'xMax', value:c.max}), CAP_TIP),
-      fld('每单间隔（秒）', h('input', {type:'text', id:'xDelay', value:c.delay}), '例如 2,4 = 每单之间随机等 2~4 秒，最少 1 秒'))
+      fld('每单间隔（秒）', h('input', {type:'text', id:'xDelay', value:c.delay}), '例如 2,4 = 每单之间随机等 2~4 秒，最少 1 秒'),
+      fld('填单每一步间隔（秒）', h('input', {type:'text', id:'xStep', value:c.stepDelay}), '选原因、勾选、填金额、写说明、传图、提交，每两步之间随机等这么久。例如 1,3 = 1~3 秒'))
   ], function(){
     var m = val('xAmtMode'), amount = m === 'fixed' ? val('xAmt').trim() : m;
     if(m === 'fixed' && !(/^\d+(\.\d{1,2})?$/.test(amount) && parseFloat(amount) > 0)){ toast('固定金额要填一个大于 0 的数，例如 12.5'); return false; }
@@ -662,12 +667,14 @@ function editAppeal(){
     if(!isWhole(mx)){ toast('每轮最多处理几单要填整数，0 = 不限'); return false; }
     if(!isWhole(pm)){ toast('图片最多几张要填整数'); return false; }
     if(!dly){ toast(DELAY_TIP); return false; }
+    var stp = (val('xStep').trim() || '1,3').replace('，', ',');
+    if(!/^\d+(\.\d+)?(,\d+(\.\d+)?)?$/.test(stp)){ toast('每一步间隔写成 1,3 这样'); return false; }
     var msg = val('xMsg').trim(); if(!msg){ toast('话术不能为空'); return false; }
     c.amount = amount; c.reasonGoods = val('xReason').trim() || '非以上申诉原因';
     if(kind === '运费申诉') c.msgFreight = msg; else c.msgGoods = msg;
     c.picMode = val('xPic'); c.picDir = val('xPicDir').trim(); c.picMax = pm;
-    c.max = mx; c.delay = dly;
-    var p = {amount:c.amount, reason_goods:c.reasonGoods, pic_mode:c.picMode, pic_dir:c.picDir, pic_max:c.picMax, max:c.max, delay:c.delay};
+    c.max = mx; c.delay = dly; c.stepDelay = stp;
+    var p = {amount:c.amount, reason_goods:c.reasonGoods, pic_mode:c.picMode, pic_dir:c.picDir, pic_max:c.picMax, max:c.max, delay:c.delay, step_delay:stp};
     if(kind === '运费申诉') p.msg_freight = msg; else p.msg_goods = msg;
     return post('/api/save', p);
   });
@@ -864,8 +871,8 @@ function afterRun(page, key, d, dry, ids, what){
   var dup = results.filter(function(r){ return r.result === 'done_before'; }).length; if(dup) parts.push('之前已提交过 ' + dup);
   if(d.human) parts.push(d.human + ' 1');
   var man = results.filter(function(r){ return r.result === 'manual'; });
-  var said = results.filter(function(r){ return r.msg; });
-  if(said.length) S.lastMsgs = {page:page, dry:dry, items:said.map(function(r){ return {sn:r.sn || r.orderSn, src:r.src, msg:r.msg}; })};
+  var said = results.filter(function(r){ return (r.msg && r.src) || (r.picks && r.picks.length); });
+  if(said.length) S.lastMsgs = {page:page, dry:dry, items:said.map(function(r){ return {sn:r.sn || r.orderSn, src:r.src, msg:r.src ? r.msg : '', psrc:r.psrc, picks:r.picks || []}; })};
   else if(S.lastMsgs && S.lastMsgs.page === page) S.lastMsgs = null;
   S.last[page] = {title:what + (dry ? '演练完成：' : '提交完成：') + parts.join('，') + (d.human ? '（有一单' + d.human + '，这一轮先停下了）' : (d.stopped ? '（按你的要求中途停下了）' : '')),
     detail:d.human ? '那一单没有提交，页面在浏览器里留着没关。' + ((results.filter(function(r){ return r.result === 'manual' || r.result === 'verify'; })[0] || {}).msg || '') :
@@ -993,6 +1000,11 @@ function aiCard(st){
           cb('aiOn', 'enabled', '演练时用 AI 写话术（演练会在运行日志里把整段话术写出来给你看）'),
           cb('aiReal', 'use_in_real', '正式提交也用 AI 话术（先演练看满意了再勾）'),
           cb('aiKefu', 'use_kefu', '顺带查本机 AI 客服工作台里买家关于这单说过的话（工作台没开就跳过）'))),
+        h('div', {cls:'f wide'}, h('label', {text:'让 AI 选申诉选项'}), h('div', {style:'display:flex;flex-direction:column;gap:6px'},
+          h('p', {style:'margin:0;color:#4a505c', text:'打开申诉表单后，把上面看得见的选项（申诉原因、勾选项、下拉）编好号交给 DeepSeek，它按这一单的情况挑一个并说理由；程序核对它选的确实是页面上的选项才去点。拿不准的单标「需人工处理」，不猜。'}),
+          cb('aiPick', 'pick', '演练时让 AI 选（演练会把每一单选了什么、为什么写出来）'),
+          cb('aiPickReal', 'pick_in_real', '正式提交也让 AI 选（先演练看满意了再勾；订单赔偿、极速退款、极速换货三个队列只演练）'))),
+        fld('AI 把握低于多少就交给人', h('input', {type:'text', id:'aiSure', value:a.pick_sure || '0.6'}), '0.3~0.95，默认 0.6'),
         fld('正式提交里用 AI 的比例（%）', h('input', {type:'text', id:'aiShare', value:a.share || '100'}), '100 = 全用 AI；填 50 就一半 AI 一半模板，「处理记录」里能直接对比两边的通过率'),
         fld('话术最多几个字', h('input', {type:'text', id:'aiMax', value:a.max_len || '200'}), '40~500'),
         fld('模型', h('input', {type:'text', id:'aiModel', value:a.model || 'deepseek-chat'}), '一般不用改'),
@@ -1000,6 +1012,7 @@ function aiCard(st){
 }
 function aiPayload(){
   var p = {enabled:$('aiOn').checked ? '1' : '0', use_in_real:$('aiReal').checked ? '1' : '0', use_kefu:$('aiKefu').checked ? '1' : '0',
+    pick:$('aiPick').checked ? '1' : '0', pick_in_real:$('aiPickReal').checked ? '1' : '0', pick_sure:val('aiSure').trim() || '0.6',
     share:val('aiShare').trim() || '100', max_len:val('aiMax').trim() || '200', model:val('aiModel').trim() || 'deepseek-chat',
     base_url:val('aiBase').trim() || 'https://api.deepseek.com/v1'};
   var k = val('aiKey').trim(); if(k) p.api_key = k;
@@ -1009,6 +1022,7 @@ function aiCheck(p){
   if(!/^\d+$/.test(p.share) || +p.share > 100){ toast('比例填 0~100'); return false; }
   if(!/^\d+$/.test(p.max_len) || +p.max_len < 40 || +p.max_len > 500){ toast('字数填 40~500'); return false; }
   if(!/^https?:\/\//.test(p.base_url)){ toast('接口地址要以 https:// 开头'); return false; }
+  if(!/^0?\.\d+$|^1$/.test(p.pick_sure) || +p.pick_sure < 0.3 || +p.pick_sure > 0.95){ toast('把握填 0.3~0.95'); return false; }
   return true;
 }
 function saveAi(){
@@ -1021,7 +1035,9 @@ function testAi(){
   post('/api/ai/test', {ai:p}).then(function(d){
     busy(false);
     if(!d.ok){ info('没写出来', [d.msg || '未知错误']); return; }
-    info('DeepSeek 写的（用一单编出来的情况测的：七天无理由退货，买家说尺码偏小）', [d.text]);
+    var lines = [d.text];
+    if(d.pick) lines.push(d.pick.ok ? '选选项（编的一单：仅退款、已签收、买家没退货）：' + d.pick.text : '选选项没成功：' + (d.pick.msg || ''));
+    info('DeepSeek 写的（用一单编出来的情况测的：七天无理由退货，买家说尺码偏小）', lines);
   }).catch(function(){ busy(false); info('没写出来', ['控制台没有回应，看一下运行日志。']); });
 }
 
@@ -1164,8 +1180,9 @@ function pageHist(v){
       h('div', {cls:'c-num', style:'font-weight:600', text:s.rate == null ? '—' : s.rate + '%'})));
   });
   (d.stats || []).forEach(function(s){
-    ['AI', '模板'].forEach(function(src){ var b = (s.by_src || {})[src]; if(!b) return;
-      tb.appendChild(h('div', {cls:'row'}, h('div', {cls:'c-txt', style:'padding-left:18px;color:#4a505c', text:'└ ' + s.name + '（' + (src === 'AI' ? 'AI 话术' : '模板') + '）'}),
+    [['by_src', 'AI', 'AI 话术'], ['by_src', '模板', '模板'], ['by_pick', 'AI', 'AI 选的选项'], ['by_pick', '设置', '按设置选的选项']].forEach(function(t){
+      var src = t[1], b = (s[t[0]] || {})[src]; if(!b) return;
+      tb.appendChild(h('div', {cls:'row'}, h('div', {cls:'c-txt', style:'padding-left:18px;color:#4a505c', text:'└ ' + s.name + '（' + t[2] + '）'}),
         h('div', {cls:'c-num', text:String(b.sent)}), h('div', {cls:'c-num ok', text:String(b.pass)}), h('div', {cls:'c-num no', text:String(b.reject)}),
         h('div', {cls:'c-num', text:String(b.wait)}), h('div', {cls:'c-num', text:String(b.unknown)}),
         h('div', {cls:'c-num', style:'font-weight:600', text:b.rate == null ? '—' : b.rate + '%'})));
@@ -1182,7 +1199,8 @@ function pageHist(v){
   rows.slice(0, 300).forEach(function(r){
     var res = r.res ? h('span', {cls:'pill ' + (RES_PILL[r.res] || ''), title:r.res_raw ? '页面原文：' + r.res_raw + (r.res_at ? '（' + r.res_at + ' 回查）' : '') : '', text:r.res})
       : h('span', {cls:'pill', text:r.kind === 'eval_reply' ? (r.ok ? '已回复' : '只演练过') : (r.ok ? '还没回查' : '只演练过')});
-    lb.appendChild(h('div', {cls:'row'}, h('div', {cls:'c-kind'}, r.kindName, r.src ? h('span', {cls:'sub', title:r.msg || '', text:r.src === 'AI' ? 'AI 话术' : '模板话术'}) : null), h('div', {cls:'c-sn', title:r.sn, text:r.sn}),
+    lb.appendChild(h('div', {cls:'row'}, h('div', {cls:'c-kind'}, r.kindName, r.src ? h('span', {cls:'sub', title:r.msg || '', text:r.src === 'AI' ? 'AI 话术' : '模板话术'}) : null,
+        r.psrc ? h('span', {cls:'sub', title:r.pick || '', text:r.psrc === 'AI' ? 'AI 选项' : '按设置选'}) : null), h('div', {cls:'c-sn', title:r.sn, text:r.sn}),
       h('div', {cls:'c-txt'}, r.ok ? '提交 ' + r.ok : '演练 ' + r.dry, r.ok && r.dry ? h('span', {cls:'sub', text:'演练 ' + r.dry}) : null), h('div', {cls:'c-st'}, res)));
   });
   v.appendChild(h('div', {cls:'card'}, h('div', {cls:'hd'}, h('h3', {text:'明细'}), h('span', {cls:'tip', text:rows.length > 300 ? '只显示最近 300 条，全部在导出的 Excel 里' : rows.length + ' 条'}),

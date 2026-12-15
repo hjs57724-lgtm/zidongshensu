@@ -13,6 +13,7 @@ os.makedirs(os.environ["TEMP"], exist_ok=True)
 
 import pdd_ops as core
 import ai_msg
+import ai_pick  # noqa: E402
 from playwright.sync_api import sync_playwright
 
 INI = os.path.join(ROOT, "设置.ini")
@@ -143,7 +144,18 @@ def hist_done(kind, sn, cfg=None):
     return bool(hist_for(kind, [sn], cfg).get(sn, {}).get("ok"))
 
 
-def hist_mark(kind, sn, result, dry, cfg=None, msg_src=None, msg=None):
+def _pick_text(picks):
+    """选过的选项 -> 一行: 申诉原因=退货运费(AI: 买家无理由退货)"""
+    out = []
+    for x in picks or []:
+        t = "%s=%s" % (x.get("field") or "", str(x.get("text") or "")[:30])
+        if x.get("why") and x.get("why") != "设置":
+            t += "(%s)" % str(x["why"])[:40]
+        out.append(t)
+    return "；".join(out)[:300]
+
+
+def hist_mark(kind, sn, result, dry, cfg=None, msg_src=None, msg=None, pick_src=None, picks=None):
     """演练成功记 dry, 真提交成功记 ok; 其余结果不记.
     申诉另记这次用的话术来源(AI/模板)和话术原文, 回查后按来源比较通过率"""
     if not sn or result not in ("ok", "dry"):
@@ -156,6 +168,9 @@ def hist_mark(kind, sn, result, dry, cfg=None, msg_src=None, msg=None):
         if msg_src:
             rec["src_" + field] = msg_src
             rec["msg_" + field] = str(msg or "")[:600]
+        if pick_src:
+            rec["psrc_" + field] = pick_src
+            rec["pick_" + field] = _pick_text(picks)
         try:
             os.makedirs(os.path.dirname(HIST_PATH), exist_ok=True)
             tmp = HIST_PATH + ".tmp"
@@ -541,6 +556,7 @@ def j_appeals_run(pw, payload):
             continue
         r = "error"
         cfg["appeal"]["_msg_src"] = cfg["appeal"]["_msg_text"] = None
+        cfg["appeal"]["_picks"], cfg["appeal"]["_pick_src"] = [], None
         try:
             try:
                 r = core.appeal_one(page, cfg, row["raw"], None if amt == "auto" else _num(amt), dry)
@@ -571,9 +587,10 @@ def j_appeals_run(pw, payload):
             except Exception:
                 pass
         src, msg = cfg["appeal"].get("_msg_src"), cfg["appeal"].get("_msg_text")
+        psrc, picks = cfg["appeal"].get("_pick_src"), cfg["appeal"].get("_picks") or []
         results.append({"sn": row["orderSn"], "result": r if r in ("ok", "dry", "fail", "probe", "manual") else "error",
-                        "src": src, "msg": msg})
-        hist_mark("appeal_" + kind, row["orderSn"], r, dry, cfg, src, msg)
+                        "src": src, "msg": msg, "psrc": psrc, "picks": picks})
+        hist_mark("appeal_" + kind, row["orderSn"], r, dry, cfg, src, msg, psrc, picks)
         _lo, _hi = core.parse_delay(payload.get("delay") or cfg["申诉"].get("delay", "2,4"))
         time.sleep(core.random.uniform(_lo, _hi))
     push_log("申诉结束: 成功 %d, 失败 %d%s" % (ok, fail, _human_tail(human, stopped)))
@@ -1455,6 +1472,8 @@ def _tail4(sn):
 
 
 def _verify_wait(cfg):
+    """每轮开始: 验证等多久 + 填单时每一步之间随机等几秒"""
+    core.set_step_delay(cfg.get("申诉", {}).get("step_delay", "1,3"))
     return core.set_verify_wait(cfg.get("申诉", {}).get("verify_wait", "600"))
 
 
@@ -1518,6 +1537,7 @@ def j_complaints_run(pw, payload):
         "delay": payload.get("delay") or sec.get("delay", "2,4"),
         "pic_mode": payload.get("pic_mode") or sec.get("pic_mode", "auto"),
         "shot_selector": sec.get("shot_selector", "#pdd-app-skeleton-main-content"),
+        "_ai": ai_cfg(cfg),
         "complain_reason": payload.get("reason") or sec.get("complain_reason", ""),
         "msg_complain": payload.get("text") or sec.get("msg_complain", ""),
         "amount": "none",
@@ -1576,6 +1596,7 @@ def j_complaints_run(pw, payload):
             continue
         push_log("  [%d/%d] %s 开始" % (idx, len(order), sn))
         _back_to_list()
+        cfg["appeal"]["_picks"], cfg["appeal"]["_pick_src"] = [], None
         try:
             r = core.complaint_appeal_one(page, row, cfg, dry)
         except core.HumanCheck as e:
@@ -1592,8 +1613,9 @@ def j_complaints_run(pw, payload):
         else:
             fail += 1
         push_log("  [%d/%d] %s -> %s%s" % (idx, len(order), sn, r, (" " + msg) if msg else ""))
-        results.append({"sn": sn, "result": r, "msg": msg})
-        hist_mark("complaint", sn, r, dry, cfg)
+        psrc, picks = cfg["appeal"].get("_pick_src"), cfg["appeal"].get("_picks") or []
+        results.append({"sn": sn, "result": r, "msg": msg, "psrc": psrc, "picks": picks})
+        hist_mark("complaint", sn, r, dry, cfg, pick_src=psrc, picks=picks)
         _back_to_list()
         _lo, _hi = core.parse_delay(payload.get("delay") or sec.get("delay", "2,4"))
         time.sleep(core.random.uniform(_lo, _hi))
@@ -1647,6 +1669,8 @@ def hist_rows(cfg=None):
                          "dry": rec.get("dry", ""), "ok": rec.get("ok", ""),
                          "src": rec.get("src_ok", "") if rec.get("ok") else rec.get("src_dry", ""),
                          "msg": rec.get("msg_ok", "") if rec.get("ok") else rec.get("msg_dry", ""),
+                         "psrc": rec.get("psrc_ok", "") if rec.get("ok") else rec.get("psrc_dry", ""),
+                         "pick": rec.get("pick_ok", "") if rec.get("ok") else rec.get("pick_dry", ""),
                          "res": rec.get("res", ""), "res_raw": rec.get("res_raw", ""), "res_at": rec.get("res_at", "")})
     rows.sort(key=lambda r: (r["ok"] or r["dry"]), reverse=True)
     return rows
@@ -1670,10 +1694,15 @@ def hist_stats(rows):
                                                                   "reject": 0, "wait": 0, "unknown": 0})
             b["sent"] += 1
             b[key] += 1
+        if r.get("psrc"):  # 申诉: 按选项来源(AI 选 / 按设置选)再分一次
+            b = s.setdefault("by_pick", {}).setdefault(r["psrc"], {"src": r["psrc"], "sent": 0, "pass": 0,
+                                                                    "reject": 0, "wait": 0, "unknown": 0})
+            b["sent"] += 1
+            b[key] += 1
     for s in out.values():
         done = s["pass"] + s["reject"]
         s["rate"] = round(100.0 * s["pass"] / done) if done else None
-        for b in (s.get("by_src") or {}).values():
+        for b in list((s.get("by_src") or {}).values()) + list((s.get("by_pick") or {}).values()):
             bd = b["pass"] + b["reject"]
             b["rate"] = round(100.0 * b["pass"] / bd) if bd else None
     order = list(KIND_NAMES)
@@ -1817,19 +1846,25 @@ def j_export(payload=None):
     rows = hist_rows(cfg)
     if not rows:
         return {"ok": False, "msg": "还没有处理记录, 先演练或提交几单"}
-    detail = [["类型", "订单号/工单号", "演练时间", "提交时间", "平台结果", "页面原文", "回查时间", "话术来源", "话术"]]
+    detail = [["类型", "订单号/工单号", "演练时间", "提交时间", "平台结果", "页面原文", "回查时间", "话术来源", "话术",
+               "选项来源", "选的选项(理由)"]]
     for r in rows:
         detail.append([r["kindName"], r["sn"], r["dry"], r["ok"], r["res"], r["res_raw"], r["res_at"],
-                       r.get("src", ""), r.get("msg", "")])
-    stat_rows = [["类型", "话术来源", "提交", "通过", "驳回", "审核中", "没查到", "通过率"]]
+                       r.get("src", ""), r.get("msg", ""), r.get("psrc", ""), r.get("pick", "")])
+    stat_rows = [["类型", "按什么分", "提交", "通过", "驳回", "审核中", "没查到", "通过率"]]
     pct = lambda x: ("%d%%" % x) if x is not None else "—"
     for s in hist_stats(rows):
         stat_rows.append([s["name"], "全部", s["sent"], s["pass"], s["reject"], s["wait"], s["unknown"], pct(s["rate"])])
         for src in ("AI", "模板"):
             b = (s.get("by_src") or {}).get(src)
             if b:
-                stat_rows.append([s["name"], src, b["sent"], b["pass"], b["reject"], b["wait"], b["unknown"],
+                stat_rows.append([s["name"], "话术:" + src, b["sent"], b["pass"], b["reject"], b["wait"], b["unknown"],
                                   pct(b["rate"])])
+        for src in ("AI", "设置"):
+            b = (s.get("by_pick") or {}).get(src)
+            if b:
+                stat_rows.append([s["name"], "选项:" + ("AI 选" if src == "AI" else "按设置选"), b["sent"], b["pass"],
+                                  b["reject"], b["wait"], b["unknown"], pct(b["rate"])])
     day = {}
     for r in rows:
         if r["ok"]:
@@ -2310,6 +2345,9 @@ class H(BaseHTTPRequestHandler):
                 upd.append(("申诉", "pic_dir", payload["pic_dir"]))
             if payload.get("pic_max"):
                 upd.append(("申诉", "pic_max", payload["pic_max"]))
+            if payload.get("step_delay"):
+                lo, hi = core.set_step_delay(payload["step_delay"])
+                upd.append(("申诉", "step_delay", "%g,%g" % (lo, hi)))
             if payload.get("rtype"):
                 upd.append(("举报", "type", payload["rtype"]))
             if payload.get("rmsg") is not None:
@@ -2347,6 +2385,10 @@ class H(BaseHTTPRequestHandler):
                     ai["api_key"] = k
             r = ai_msg.test(ai)
             push_log("测试 AI 话术: " + ("ok " + r["text"] if r.get("ok") else r.get("msg", "")))
+            if r.get("ok") and str(ai.get("pick", "1")) == "1":
+                rp = ai_pick.test(ai)
+                r["pick"] = rp
+                push_log("测试 AI 选选项: " + ("ok " + rp["text"] if rp.get("ok") else rp.get("msg", "")))
             return self._send(200, r)
         if p == "/api/appeals/list":
             return self._send(200, reply(j_appeals))
@@ -2469,11 +2511,13 @@ def _public_settings(cfg):
 def ai_cfg(cfg):
     """[AI话术] 段 + 默认值; 密钥来自 设置.local.ini"""
     out = dict(ai_msg.DEFAULTS)
+    out.update(ai_pick.PICK_DEFAULTS)
     out.update({k: v for k, v in (cfg.get("AI话术") or {}).items() if v is not None})
     return out
 
 
-AI_KEYS = ("enabled", "use_in_real", "share", "base_url", "model", "temperature", "max_len", "use_kefu", "kefu_port")
+AI_KEYS = ("enabled", "use_in_real", "share", "base_url", "model", "temperature", "max_len", "use_kefu", "kefu_port",
+           "pick", "pick_in_real", "pick_sure")
 
 
 def ai_updates(ai):
