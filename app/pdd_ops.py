@@ -22,6 +22,7 @@ from playwright.sync_api import sync_playwright, TimeoutError as PWTimeout
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
 import ai_msg   # noqa: E402  AI 话术(DeepSeek), 只用标准库
+import ai_pick  # noqa: E402  AI 选申诉选项(DeepSeek), 只用标准库
 
 BASE = "https://mms.pinduoduo.com"
 APPEAL_LIST_URL = BASE + "/orders/appeals/aftersale/order?from=list"
@@ -347,6 +348,192 @@ def pick_check(page, form, want):
     return (True, hit[:24]) if _is_on(it) else (False, "点了「%s」但没勾上" % hit[:20])
 
 
+class AIDown(Exception):
+    """DeepSeek 接口出错(没网/密钥/余额): 调用方退回按设置选"""
+
+
+_CHOICE_SEL = {
+    "cascader": "[data-testid=beast-core-cascader-htmlInput]",
+    "radio": "[data-testid=beast-core-radio], [role=radio]",
+    "check": "[data-testid=beast-core-checkbox], [role=checkbox]",
+    "select": "[data-testid=beast-core-select-htmlInput]",
+}
+
+
+def _label_of(item):
+    """表单一栏的标题: 先找标题元素(不是选项本身), 找不到用第一行"""
+    try:
+        labs = item.locator("[data-testid*=form-item-label], [class*=item-label], [class*=itemLabel], label")
+        skip = ", ".join(_CHOICE_SEL.values())
+        for i in range(min(labs.count(), 6)):
+            el = labs.nth(i)
+            if el.evaluate("(e, s) => !!(e.matches(s) || e.closest(s))", skip):
+                continue
+            t = el.inner_text().strip().lstrip("*＊ ").strip()
+            if t:
+                return t.split("\n")[0][:20]
+    except Exception:
+        pass
+    for ln in _lines(item):
+        t = ln.lstrip("*＊ ").strip()
+        if t:
+            return t[:20]
+    return ""
+
+
+def _choice_kind(scope):
+    for k in ("cascader", "radio", "check", "select"):
+        try:
+            if scope.locator(_CHOICE_SEL[k]).count():
+                return k
+        except Exception:
+            pass
+    return ""
+
+
+def choice_fields(form):
+    """表单上要选的地方: [(标签, 类型, 范围)]. 认 beast-core 的 form-item; 一个都没有就把整张表单当一处"""
+    out = []
+    items = form.locator("[data-testid=beast-core-form-item]")
+    try:
+        n = items.count()
+    except Exception:
+        n = 0
+    for i in range(n):
+        it = items.nth(i)
+        try:
+            if not it.is_visible():
+                continue
+        except Exception:
+            continue
+        k = _choice_kind(it)
+        if k:
+            out.append((_label_of(it) or "申诉原因", k, it))
+    if not out:
+        k = _choice_kind(form)
+        if k:
+            out.append(("申诉原因", k, form))
+    return out
+
+
+def _idx(texts, t):
+    """AI 选的文字在页面选项里是第几个(空白合并后完全一样才算)"""
+    for i, x in enumerate(texts):
+        if re.sub(r"\s+", " ", str(x or "")).strip() == t:
+            return i
+    return None
+
+
+def _ai_one(page, label, kind, scope, ask):
+    """让 AI 选一处. 返回 (成功?, 说明, [选过的])"""
+    picks = []
+
+    def _ask(field, opts, path=None):
+        r = ask(field, opts, path or [])
+        if r.get("err"):
+            raise AIDown(r["err"])
+        if r.get("ok"):
+            picks.append({"field": field, "text": r["text"], "why": r.get("why") or "", "sure": r.get("sure")})
+            say("  AI 选「%s」: %s (把握 %.0f%%) %s" % (field, r["text"][:30], (r.get("sure") or 0) * 100, r.get("why") or ""))
+        return r
+
+    if kind == "cascader":
+        casc = scope.locator(_CHOICE_SEL["cascader"]).first
+        step_pause(page)
+        col0 = page.locator("[data-testid=beast-core-cascader-list-wrapper-0]")
+        if not _visible(col0):
+            casc.click(timeout=6000)
+        if not _wait_visible(page, col0, 4000):
+            return False, "「%s」点开后选项列表没出来" % label, picks
+        chosen = []
+        for lvl in range(4):
+            col = page.locator("[data-testid=beast-core-cascader-list-wrapper-%d]" % lvl)
+            if lvl and not _wait_visible(page, col, 1500):
+                break
+            opts = _lines(col)
+            r = _ask(label + ("(第%d级)" % (lvl + 1) if lvl else ""), opts, chosen)
+            if not r.get("ok"):
+                page.keyboard.press("Escape")
+                return False, "「%s」%s" % (label, r.get("why") or "AI 没选出来"), picks
+            step_pause(page)
+            col.first.get_by_text(r["text"], exact=True).first.click(timeout=5000)
+            page.wait_for_timeout(600)
+            chosen.append(r["text"])
+        try:
+            val = casc.input_value()
+        except Exception:
+            val = ""
+        if not val:
+            try:
+                val = casc.evaluate("e => (e.closest('[data-testid*=cascader]') || e.parentElement).innerText")
+            except Exception:
+                val = ""
+        if chosen and _norm(chosen[-1]) in _norm(val):
+            return True, " > ".join(chosen), picks
+        return False, "选了「%s」, 但框里显示「%s」" % (" > ".join(chosen), str(val)[:20]), picks
+
+    if kind in ("radio", "check"):
+        loc = scope.locator(_CHOICE_SEL[kind])
+        texts = [t.strip() for t in loc.all_inner_texts()]
+        r = _ask(label, texts)
+        if not r.get("ok"):
+            return False, "「%s」%s" % (label, r.get("why") or "AI 没选出来"), picks
+        i = _idx(texts, r["text"])
+        el = loc.nth(i) if i is not None else None
+        if el is None:
+            return False, "「%s」页面上找不到 AI 选的「%s」" % (label, r["text"][:20]), picks
+        if not _is_on(el):
+            step_pause(page)
+            el.click(timeout=5000)
+            page.wait_for_timeout(400)
+        return (True, r["text"][:30], picks) if _is_on(el) else (False, "点了「%s」但没选上" % r["text"][:20], picks)
+
+    if kind == "select":
+        sel = scope.locator(_CHOICE_SEL["select"]).first
+        step_pause(page)
+        sel.click(timeout=5000)
+        page.wait_for_timeout(700)
+        opts = page.locator("[role=option], [data-testid*=select-option], [data-testid*=option-item]")
+        texts = [t.strip() for t in opts.all_inner_texts()] if opts.count() else []
+        r = _ask(label, texts)
+        if not r.get("ok"):
+            page.keyboard.press("Escape")
+            return False, "「%s」%s" % (label, r.get("why") or "AI 没选出来"), picks
+        i = _idx(texts, r["text"])
+        if i is None:
+            page.keyboard.press("Escape")
+            return False, "「%s」页面上找不到 AI 选的「%s」" % (label, r["text"][:20]), picks
+        step_pause(page)
+        opts.nth(i).click(timeout=5000)
+        page.wait_for_timeout(500)
+        val = sel.input_value() or ""
+        return (True, r["text"][:30], picks) if _norm(r["text"]) in _norm(val) else (
+            False, "选了「%s」但框里显示「%s」" % (r["text"][:20], val[:20]), picks)
+    return False, "不认识的选项类型", picks
+
+
+def ai_pick_fields(page, form, ask):
+    """把表单上每处要选的都交给 AI 选. 返回 (都选上了?, [问题], [选过的]).
+    AI 接口出错时抛 AIDown, 调用方退回按设置选"""
+    fields = choice_fields(form)
+    if not fields:
+        return False, ["表单上没找到要选的选项(级联/单选/勾选/下拉都没有)"], []
+    say("  表单上要选的: %s" % " / ".join("%s(%s)" % (l, k) for l, k, _ in fields))
+    problems, picks = [], []
+    for label, kind, scope in fields:
+        try:
+            ok, why, p = _ai_one(page, label, kind, scope, ask)
+        except AIDown:
+            raise
+        except Exception as e:
+            ok, why, p = False, "「%s」选的时候出错: %s" % (label, str(e)[:50]), []
+        picks += p
+        if not ok:
+            problems.append(why)
+            say("  ! " + why)
+    return not problems, problems, picks
+
+
 def fill_amount(page, form, price):
     """填金额并回读; 先找数字框, 再找标签带「金额」的输入框"""
     want = "%g" % price
@@ -539,12 +726,29 @@ def collect_complaints(page, max_pages=3):
     keep = [r for r in rows if r.get("appealStatus") in (1,)]
     if raw_n and len(keep) != raw_n:
         say("按状态过滤: 全部 %d 条 -> 可申诉 %d 条(已申诉/已处理的不显示)" % (raw_n, len(keep)))
-    rows = keep
+    # 2026-12 真数据: 过了申诉截止时间的工单 appealStatus 还是 1, 要看 appealCloseTime
+    live = [r for r in keep if not complaint_expired(r)]
+    if len(live) != len(keep):
+        say("过了申诉截止时间的 %d 条不再处理" % (len(keep) - len(live)))
+    rows = live
     if not rows:
         say("客诉列表 0 条(total=%s)" % total)
     else:
         say("客诉待申诉 %d 条 (total=%s)" % (len(rows), total))
     return rows
+
+
+def complaint_expired(row, now=None):
+    """负向体验工单过了申诉截止时间没有(appealCloseTime 毫秒/秒; 没有这个字段按没过期算)"""
+    try:
+        t = float(row.get("appealCloseTime") or 0)
+    except (TypeError, ValueError):
+        return False
+    if t <= 0:
+        return False
+    if t < 1e12:
+        t *= 1000
+    return t <= (now if now is not None else time.time() * 1000)
 
 
 def complaint_appeal_one(page, item, cfg, dry):
@@ -708,6 +912,8 @@ def _complaint_impl(page, item, cfg, dry, holder):
 
     want = a.get("complain_reason") or ""
     picked = False
+    problems = []
+    a["_picks"], a["_pick_src"] = [], "设置"
     # 3.1 单选
     radios = scope.locator("[data-testid=beast-core-radio]")
     opts = []
@@ -717,8 +923,39 @@ def _complaint_impl(page, item, cfg, dry, holder):
             say("  原因选项: %s" % opts[:6])
     except Exception:
         pass
+    ai = a.get("_ai") or {}
+    use_pick, why_not = ai_pick.want_pick(ai, dry)
+    ai_done = False
+    if opts and use_pick:
+        # DeepSeek 按工单的问题类型和原因挑申诉原因; 拿不准就交给人
+        r = ai_pick.choose(ai, ai_pick.complaint_case(item), "负向体验申诉", "申诉原因", opts, hint=want or None)
+        if r.get("ok"):
+            i = _idx(opts, r["text"])
+            el = radios.nth(i) if i is not None else None
+            if el is not None:
+                step_pause(fp)
+                el.click(timeout=5000)
+                fp.wait_for_timeout(400)
+            if el is not None and _is_on(el):
+                picked = True
+                a["_picks"], a["_pick_src"] = [{"field": "申诉原因", "text": r["text"], "why": r.get("why") or "",
+                                               "sure": r.get("sure")}], "AI"
+                say("  AI 选原因: %s (把握 %.0f%%) %s" % (r["text"][:30], (r.get("sure") or 0) * 100, r.get("why") or ""))
+            else:
+                problems.append("AI 选的原因「%s」没点上" % r["text"][:20])
+            opts, ai_done = [], True      # 不再走下面按设置选
+        elif r.get("err"):
+            say("  AI 选原因没成功(%s), 按设置选" % r["err"])
+        else:
+            problems.append("AI 选项: 申诉原因" + (r.get("why") or "AI 没选出来"))
+            say("  ! AI 拿不准申诉原因: " + (r.get("why") or ""))
+            opts, ai_done = [], True
+    elif opts and ai.get("api_key") and str(ai.get("pick", "1")) == "1":
+        say("  原因按设置选(%s)" % why_not)
     try:
-        if opts and want and any(want in o for o in opts):
+        if not opts:
+            pass
+        elif opts and want and any(want in o for o in opts):
             radios.get_by_text(want).first.click(timeout=5000)
             picked = True
             say("  ok 选原因: " + want)
@@ -730,7 +967,7 @@ def _complaint_impl(page, item, cfg, dry, holder):
         say("  单选失败: " + str(e)[:60])
 
     # 3.2 级联/下拉
-    if not picked:
+    if not picked and not ai_done:
         for tid in ("beast-core-cascader-htmlInput", "beast-core-select-htmlInput"):
             loc = scope.locator("[data-testid=%s]" % tid)
             if not loc.count():
@@ -761,6 +998,10 @@ def _complaint_impl(page, item, cfg, dry, holder):
                 say("  下拉选择失败: " + str(e)[:50])
     if not picked:
         say("  ! 没选到原因(页面结构可能不同)")
+        if not problems:
+            problems.append("申诉原因没选上")
+    elif a["_pick_src"] == "设置":
+        a["_picks"] = [{"field": "申诉原因", "text": want or "页面第一个", "why": "设置", "sure": None}]
 
     # 3.3 说明(有就填)
     try:
@@ -770,6 +1011,7 @@ def _complaint_impl(page, item, cfg, dry, holder):
         if ta.count():
             text = build_message(a.get("msg_complain") or "该负向体验与实际情况不符，商家已按平台规则履约，恳请核实撤销。",
                                  {"orderSn": str(item.get("orderSn") or ""), "goodsSpec": ""})
+            step_pause(fp)
             ta.first.fill(text, timeout=6000)
             say("  ok 说明: " + text[:40])
         else:
@@ -779,6 +1021,7 @@ def _complaint_impl(page, item, cfg, dry, holder):
 
     # 3.4 凭证(有就传)
     pic_ok = 0
+    has_up = 0
     try:
         mode = str(a.get("pic_mode", "auto")).lower()
         shot = shot_payload(fp, a.get("shot_selector") or "#pdd-app-skeleton-main-content") if mode != "none" else None
@@ -798,21 +1041,34 @@ def _complaint_impl(page, item, cfg, dry, holder):
                     continue
             if done:
                 nap(fp, 3500)
+                n = proof_thumbs(scope)
                 warn = fp.get_by_text("请上传申诉凭证")
-                if not warn.count():
+                if n > 0 and not warn.count():
                     pic_ok = 1
-                    say("  ok 凭证图已上传")
+                    say("  ok 凭证图已上传(看到 %d 张缩略图)" % n)
                 else:
-                    say("  ! 图可能没被平台接收")
+                    say("  ! 没看到凭证缩略图, 图可能没被平台接收")
         elif shot:
             say("  (该表单没有凭证上传)")
     except Exception as e:
         say("  上传异常: " + str(e)[:60])
+    if has_up and not pic_ok and proof_required(scope):
+        problems.append("凭证图是必填, 但没看到传上去的缩略图")
+
+    if problems:
+        _shot_fail(fp, sn, "manual")
+        msg = "；".join(problems)
+        if dry:
+            say("  [演练] 需人工处理: " + msg)
+            return "manual"
+        raise NeedManual("需人工处理, 没有提交: " + msg + ". 页面留着没关, 截图在 _tmp")
 
     _shot_fail(fp, sn, "dry" if dry else "before_submit")
     if dry:
         say("  [演练] 表单已填完%s, 未提交" % ("(含凭证图)" if pic_ok else ""))
         return "dry"
+
+    step_pause(fp)
 
     # ---- 4) 提交(可能先弹「申诉须知」, 需要点「确认并提交」) ----
     try:
@@ -860,6 +1116,31 @@ def _complaint_impl(page, item, cfg, dry, holder):
         return "fail"
     say("  ok 已提交")
     return "ok"
+
+
+def proof_thumbs(scope):
+    """「申诉凭证」那一栏里传上去的缩略图张数. 2026-12 真页面: 缩略图是 beast-core-thumbnail(背景图, 不是 img)"""
+    try:
+        item = scope.locator("[data-testid=beast-core-form-item]").filter(has_text="凭证")
+        base = item.first if item.count() else scope
+        n = base.locator("[data-testid=beast-core-thumbnail]").count()
+        if n:
+            return n
+        return base.locator("img").evaluate_all(
+            "els => els.filter(i => { const r = i.getBoundingClientRect(); return r.width >= 30 && r.height >= 30; }).length")
+    except Exception:
+        return 0
+
+
+def proof_required(scope):
+    """凭证那一栏标题前有 * = 必填"""
+    try:
+        item = scope.locator("[data-testid=beast-core-form-item]").filter(has_text="凭证")
+        if not item.count():
+            return False
+        return bool(re.match(r"^\s*[*＊]", item.first.inner_text()))
+    except Exception:
+        return False
 
 
 def probe_mall(page, pass_id=None):
@@ -1082,6 +1363,38 @@ def nap(page, ms, jitter=0.4):
         except Exception:
             pass
         return int(ms)
+
+
+STEP_DELAY = (1.0, 3.0)   # 填单时每一步(选原因、勾选、填金额、写说明、传图、提交)之间随机等几秒
+
+
+def set_step_delay(s):
+    """[申诉] step_delay = 1,3 ; 写 0 = 只留很短的停顿(0.3~0.8 秒), 不建议"""
+    global STEP_DELAY
+    try:
+        lo, hi = [float(x) for x in str(s).replace("，", ",").split(",")]
+    except Exception:
+        try:
+            lo = hi = float(str(s).strip())
+        except Exception:
+            lo, hi = 1.0, 3.0
+    if hi <= 0:
+        lo, hi = 0.3, 0.8
+    lo = max(0.3, min(lo, 20.0))
+    hi = max(lo, min(hi, 30.0))
+    STEP_DELAY = (lo, hi)
+    return STEP_DELAY
+
+
+def step_pause(page):
+    """填单的两步之间: 在 STEP_DELAY 范围里随机停一下"""
+    lo, hi = STEP_DELAY
+    ms = int(random.uniform(lo, hi) * 1000)
+    try:
+        page.wait_for_timeout(ms)
+    except Exception:
+        time.sleep(ms / 1000.0)
+    return ms
 
 
 def sleep_between(cfg, factor=1.0):
@@ -1800,24 +2113,65 @@ def appeal_fill_submit(page, cfg, item, amount, dry, order_sn=None, spec=None, k
     problems = []
     form = scope if is_modal else page
 
-    # 原因: 货款=「非以上申诉原因」; 运费=「退货运费」+ 勾选一条说明
-    okr, why = pick_reason(page, form, reason)
-    say(("  ok 选原因: " if okr else "  ! 原因没选上: ") + why)
-    if not okr:
-        problems.append("申诉原因没选上(%s)" % why)
-    elif is_freight:
-        chk = a.get("reason_freight_check") or "消费者无理由退货，退货运费不应商家承担"
-        okc, whyc = pick_check(page, form, chk)
-        say(("  ok 勾选: " if okc else "  ! 勾选项没勾上: ") + whyc)
-        if not okc:
-            problems.append("说明勾选项没勾上(%s)" % whyc)
+    chk = a.get("reason_freight_check") or "消费者无理由退货，退货运费不应商家承担"
+    a["_picks"], a["_pick_src"] = [], "设置"
+    ai = a.get("_ai") or {}
+    use_pick, why_not = ai_pick.want_pick(ai, dry)
+    legacy = True
+    if use_pick:
+        if a.get("_case") is None:
+            a["_case"] = {"fields": {}, "history": []}
+        if str(ai.get("use_kefu", "1")).strip() == "1" and not a["_case"].get("chat"):
+            a["_case"]["chat"] = ai_msg.kefu_chat(order_sn, ai.get("kefu_port"), say)
+        if not ai_msg.case_has_facts(a["_case"]):
+            use_pick = False
+            say("  没读到这一单的售后原因, AI 没法判断, 选项按设置选")
+    if use_pick:
+        # DeepSeek 看表单上每处要选的选项, 按这一单的情况挑; 拿不准就交给人, 不猜
+        def ask(field, opts, path):
+            hint = reason if "原因" in field else (chk if is_freight else None)
+            return ai_pick.choose(ai, a.get("_case"), kind, field, opts, path, hint=hint)
+        try:
+            okp, probs, picks = ai_pick_fields(page, form, ask)
+            legacy = False
+            a["_picks"], a["_pick_src"] = picks, "AI"
+            if okp:
+                say("  ok AI 选完了: " + "；".join("%s=%s" % (x["field"], x["text"][:16]) for x in picks))
+            else:
+                problems += ["AI 选项: " + x for x in probs]
+        except AIDown as e:
+            say("  AI 选选项没成功(%s), 按设置里的原因选" % e)
+        except Exception as e:
+            say("  AI 选选项出错(%s), 按设置里的原因选" % str(e)[:60])
+    elif why_not and ai.get("api_key") and str(ai.get("pick", "1")) == "1":
+        say("  选项按设置选(%s)" % why_not)
+
+    if legacy:
+        # 原因: 货款=「非以上申诉原因」; 运费=「退货运费」+ 勾选一条说明
+        step_pause(page)
+        okr, why = pick_reason(page, form, reason)
+        say(("  ok 选原因: " if okr else "  ! 原因没选上: ") + why)
+        if not okr:
+            problems.append("申诉原因没选上(%s)" % why)
+        elif is_freight:
+            step_pause(page)
+            okc, whyc = pick_check(page, form, chk)
+            say(("  ok 勾选: " if okc else "  ! 勾选项没勾上: ") + whyc)
+            if not okc:
+                problems.append("说明勾选项没勾上(%s)" % whyc)
+        a["_picks"] = [{"field": "申诉原因", "text": why if okr else "", "why": "设置", "sure": None}]
 
     # 金额
     want_amt = str(a.get("amount", "auto")).strip().lower()
-    if price is None and not str(kind or "").startswith("其他") and want_amt == "auto":
+    has_amt_box = bool(form.locator("[data-testid=beast-core-inputNumber-htmlInput]").count()
+                       or page.locator("[data-testid=beast-core-inputNumber-htmlInput]").count())
+    if not has_amt_box and (a.get("_other_queue") or (price is None and kind not in ("货款申诉", "运费申诉"))):
+        say("  这张表单没有金额框")
+    elif price is None and not str(kind or "").startswith("其他") and want_amt == "auto":
         problems.append("没拿到「%s」的可申诉金额上限(可在设置里把金额改成固定数)" % kind)
         say("  ! 金额: 没拿到可申诉上限, 不填")
     elif price is not None:
+        step_pause(page)
         oka, whya = fill_amount(page, form, price)
         say(("  ok 金额=" if oka else "  ! 金额没填上: ") + whya)
         if not oka:
@@ -1833,6 +2187,7 @@ def appeal_fill_submit(page, cfg, item, amount, dry, order_sn=None, spec=None, k
         if ta.count():
             text, src = pick_message(a, kind, order_sn, spec, price, dry)
             a["_msg_src"], a["_msg_text"] = src, text
+            step_pause(page)
             ta.first.fill(text)
             if (ta.first.input_value() or "").strip():
                 if dry:
@@ -1850,7 +2205,9 @@ def appeal_fill_submit(page, cfg, item, amount, dry, order_sn=None, spec=None, k
 
     # 图(凭证)
     mode = str(a.get("pic_mode", "auto")).lower()
-    if mode != "none":
+    if a.get("_no_pics"):
+        say("  [演练] 这个队列不传凭证图(截图会带上列表里别人的订单)")
+    elif mode != "none":
         pics = []
         try:
             if mode in ("folder", "local"):
@@ -1864,6 +2221,7 @@ def appeal_fill_submit(page, cfg, item, amount, dry, order_sn=None, spec=None, k
         if not pics:
             problems.append("没截到凭证图")
         else:
+            step_pause(page)
             oku, whyu = upload_pics(page, form, pics)
             say(("  ok " if oku else "  ! 图没传上: ") + whyu)
             if not oku:
@@ -1890,6 +2248,7 @@ def appeal_fill_submit(page, cfg, item, amount, dry, order_sn=None, spec=None, k
             pass
         return "dry"
 
+    step_pause(page)
     try:
         _submit_appeal(page, order_sn)
     except Exception as e:
@@ -1928,6 +2287,58 @@ def appeal_fill_submit(page, cfg, item, amount, dry, order_sn=None, spec=None, k
     return "fail"
 
 
+def other_queue_dry(page, cfg, item, amount, order_sn, spec, tab):
+    """订单赔偿/极速退款/极速换货 这三个队列还没在真页面上核对过: 只演练.
+    点行内「发起申诉」, 让 AI 读表单、选选项、写说明, 把它会怎么填写进日志, 不提交"""
+    a = cfg["appeal"]
+    say("  [演练] 「%s」队列: 打开发起申诉表单, 让 AI 读一遍(不提交)" % tab)
+    try:
+        row = page.locator("tr", has_text=order_sn).first
+        rtext = row.inner_text()
+    except Exception:
+        row, rtext = None, ""
+    acts = row_actions(page, order_sn)
+    if "发起申诉" not in acts:
+        say("  行内没有「发起申诉」(动作: %s), 跳过" % (acts or "无"))
+        return "probe"
+    step_pause(page)
+    try:
+        row.get_by_text("发起申诉").first.click(timeout=8000)
+    except Exception as e:
+        say("  点「发起申诉」失败: " + str(e)[:60])
+        return "probe"
+    nap(page, 2500)
+    wait_human(page, order_sn, "点发起申诉后")
+    # 这一单的情况: 列表行 + 表单上写的(都先去掉个人信息), 再加上本机客服工作台里的聊天
+    try:
+        form_text = page.locator("[data-testid=beast-core-modal-inner]").first.inner_text()
+    except Exception:
+        form_text = ""
+    # 列表行常是一整行「…，原因：…，补充描述：…」, 按逗号分号拆开再按标签认
+    segs = re.split(r"[\n，,；;]", rtext + "\n" + form_text)
+    case = ai_msg.parse_case("\n".join(segs))
+    if not ai_msg.case_has_facts(case):
+        # 认不出标签时, 把这一行(去掉订单号和按钮字)原样当问题描述给 AI 看; 发出去前会打码
+        line = re.sub(r"\s+", " ", rtext.replace(order_sn, "")).strip()
+        for w in acts:
+            line = line.replace(w, "")
+        if line.strip():
+            case["fields"]["问题描述"] = line.strip()[:200]
+    a["_case"] = case
+    a["_check_list"] = {}
+    a["_shot"] = None
+    a["_no_pics"] = a["_other_queue"] = True
+    try:
+        res = appeal_fill_submit(page, cfg, item, amount, True, order_sn, spec, tab)
+    finally:
+        a["_no_pics"] = a["_other_queue"] = False
+    try:
+        page.keyboard.press("Escape")
+    except Exception:
+        pass
+    return res
+
+
 def appeal_one(page, cfg, item, amount, dry):
     a = cfg["appeal"]
     order_sn = str(item.get("orderSn") or item.get("OrderSn") or "")
@@ -1940,6 +2351,8 @@ def appeal_one(page, cfg, item, amount, dry):
         raise RuntimeError("在 4 个子页签里都没找到订单 " + order_sn)
     if found_tab != "维权申诉":
         if dry:
+            if ai_pick.want_pick(a.get("_ai") or {}, True)[0]:
+                return other_queue_dry(page, cfg, item, amount, order_sn, spec, found_tab)
             probe_appeal_form(page, order_sn)
             say("  [演练] 这是「%s」队列(动作: %s), 不是货款/运费申诉" % (found_tab, row_actions(page, order_sn)))
             return "probe"
@@ -1955,7 +2368,8 @@ def appeal_one(page, cfg, item, amount, dry):
         wait_human(work, order_sn, "打开售后详情时")
         # 申诉说明要用 AI 写时, 先把这一单的退货原因和协商记录读下来(只读页面文字)
         a["_case"] = None
-        if (a.get("_ai") or {}).get("api_key") and str((a.get("_ai") or {}).get("enabled", "1")) == "1":
+        _ai = a.get("_ai") or {}
+        if _ai.get("api_key") and (str(_ai.get("enabled", "1")) == "1" or ai_pick.want_pick(_ai, dry)[0]):
             a["_case"] = ai_msg.read_case(work, say)
             f = a["_case"]["fields"]
             say("  读到售后情况: %s | 协商记录 %d 行" % (
