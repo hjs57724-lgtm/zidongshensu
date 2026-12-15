@@ -12,6 +12,7 @@ os.environ["TMPDIR"] = os.environ["TEMP"]
 os.makedirs(os.environ["TEMP"], exist_ok=True)
 
 import pdd_ops as core
+import ai_msg
 from playwright.sync_api import sync_playwright
 
 INI = os.path.join(ROOT, "设置.ini")
@@ -142,8 +143,9 @@ def hist_done(kind, sn, cfg=None):
     return bool(hist_for(kind, [sn], cfg).get(sn, {}).get("ok"))
 
 
-def hist_mark(kind, sn, result, dry, cfg=None):
-    """演练成功记 dry, 真提交成功记 ok; 其余结果不记"""
+def hist_mark(kind, sn, result, dry, cfg=None, msg_src=None, msg=None):
+    """演练成功记 dry, 真提交成功记 ok; 其余结果不记.
+    申诉另记这次用的话术来源(AI/模板)和话术原文, 回查后按来源比较通过率"""
     if not sn or result not in ("ok", "dry"):
         return
     field = "dry" if dry else "ok"
@@ -151,6 +153,9 @@ def hist_mark(kind, sn, result, dry, cfg=None):
         d = _hist_load()
         rec = d.setdefault(_hist_shop(cfg), {}).setdefault(kind, {}).setdefault(sn, {})
         rec[field] = time.strftime("%m-%d %H:%M")
+        if msg_src:
+            rec["src_" + field] = msg_src
+            rec["msg_" + field] = str(msg or "")[:600]
         try:
             os.makedirs(os.path.dirname(HIST_PATH), exist_ok=True)
             tmp = HIST_PATH + ".tmp"
@@ -497,6 +502,7 @@ def j_appeals_run(pw, payload):
             cfg.setdefault(sec, {})["delay"] = payload["delay"]
     sec = cfg.get("申诉", {})
     cfg["appeal"] = {
+        "_ai": ai_cfg(cfg),
         "kind": kind,
         "amount": amt,
         "delay": payload.get("delay") or sec.get("delay", "2,4"),
@@ -534,6 +540,7 @@ def j_appeals_run(pw, payload):
             results.append({"sn": row["orderSn"], "result": "done_before"})
             continue
         r = "error"
+        cfg["appeal"]["_msg_src"] = cfg["appeal"]["_msg_text"] = None
         try:
             try:
                 r = core.appeal_one(page, cfg, row["raw"], None if amt == "auto" else _num(amt), dry)
@@ -563,8 +570,10 @@ def j_appeals_run(pw, payload):
                     len(STATE["ctx"].pages)))
             except Exception:
                 pass
-        results.append({"sn": row["orderSn"], "result": r if r in ("ok", "dry", "fail", "probe", "manual") else "error"})
-        hist_mark("appeal_" + kind, row["orderSn"], r, dry, cfg)
+        src, msg = cfg["appeal"].get("_msg_src"), cfg["appeal"].get("_msg_text")
+        results.append({"sn": row["orderSn"], "result": r if r in ("ok", "dry", "fail", "probe", "manual") else "error",
+                        "src": src, "msg": msg})
+        hist_mark("appeal_" + kind, row["orderSn"], r, dry, cfg, src, msg)
         _lo, _hi = core.parse_delay(payload.get("delay") or cfg["申诉"].get("delay", "2,4"))
         time.sleep(core.random.uniform(_lo, _hi))
     push_log("申诉结束: 成功 %d, 失败 %d%s" % (ok, fail, _human_tail(human, stopped)))
@@ -1636,6 +1645,8 @@ def hist_rows(cfg=None):
         for sn, rec in recs.items():
             rows.append({"kind": kind, "kindName": KIND_NAMES.get(kind, kind), "sn": sn,
                          "dry": rec.get("dry", ""), "ok": rec.get("ok", ""),
+                         "src": rec.get("src_ok", "") if rec.get("ok") else rec.get("src_dry", ""),
+                         "msg": rec.get("msg_ok", "") if rec.get("ok") else rec.get("msg_dry", ""),
                          "res": rec.get("res", ""), "res_raw": rec.get("res_raw", ""), "res_at": rec.get("res_at", "")})
     rows.sort(key=lambda r: (r["ok"] or r["dry"]), reverse=True)
     return rows
@@ -1654,9 +1665,17 @@ def hist_stats(rows):
             continue   # 回复没有审核结果, 只算提交数
         key = {"通过": "pass", "驳回": "reject", "审核中": "wait"}.get(r["res"], "unknown")
         s[key] += 1
+        if r.get("src"):   # 申诉: 按话术来源(AI/模板)再分一次
+            b = s.setdefault("by_src", {}).setdefault(r["src"], {"src": r["src"], "sent": 0, "pass": 0,
+                                                                  "reject": 0, "wait": 0, "unknown": 0})
+            b["sent"] += 1
+            b[key] += 1
     for s in out.values():
         done = s["pass"] + s["reject"]
         s["rate"] = round(100.0 * s["pass"] / done) if done else None
+        for b in (s.get("by_src") or {}).values():
+            bd = b["pass"] + b["reject"]
+            b["rate"] = round(100.0 * b["pass"] / bd) if bd else None
     order = list(KIND_NAMES)
     return sorted(out.values(), key=lambda s: order.index(s["kind"]) if s["kind"] in order else 99)
 
@@ -1798,13 +1817,19 @@ def j_export(payload=None):
     rows = hist_rows(cfg)
     if not rows:
         return {"ok": False, "msg": "还没有处理记录, 先演练或提交几单"}
-    detail = [["类型", "订单号/工单号", "演练时间", "提交时间", "平台结果", "页面原文", "回查时间"]]
+    detail = [["类型", "订单号/工单号", "演练时间", "提交时间", "平台结果", "页面原文", "回查时间", "话术来源", "话术"]]
     for r in rows:
-        detail.append([r["kindName"], r["sn"], r["dry"], r["ok"], r["res"], r["res_raw"], r["res_at"]])
-    stat_rows = [["类型", "提交", "通过", "驳回", "审核中", "没查到", "通过率"]]
+        detail.append([r["kindName"], r["sn"], r["dry"], r["ok"], r["res"], r["res_raw"], r["res_at"],
+                       r.get("src", ""), r.get("msg", "")])
+    stat_rows = [["类型", "话术来源", "提交", "通过", "驳回", "审核中", "没查到", "通过率"]]
+    pct = lambda x: ("%d%%" % x) if x is not None else "—"
     for s in hist_stats(rows):
-        stat_rows.append([s["name"], s["sent"], s["pass"], s["reject"], s["wait"], s["unknown"],
-                          ("%d%%" % s["rate"]) if s["rate"] is not None else "—"])
+        stat_rows.append([s["name"], "全部", s["sent"], s["pass"], s["reject"], s["wait"], s["unknown"], pct(s["rate"])])
+        for src in ("AI", "模板"):
+            b = (s.get("by_src") or {}).get(src)
+            if b:
+                stat_rows.append([s["name"], src, b["sent"], b["pass"], b["reject"], b["wait"], b["unknown"],
+                                  pct(b["rate"])])
     day = {}
     for r in rows:
         if r["ok"]:
@@ -2308,9 +2333,21 @@ class H(BaseHTTPRequestHandler):
             if payload.get("delay"):
                 for sec in ("账号", "申诉", "举报"):
                     upd.append((sec, "delay", payload["delay"]))
+            if isinstance(payload.get("ai"), dict):
+                upd += ai_updates(payload["ai"])
             patch_ini(upd)
             push_log("设置已保存(" + str(len(upd)) + " 项)")
             return self._send(200, {"ok": True})
+        if p == "/api/ai/test":
+            ai = ai_cfg(read_ini())
+            if isinstance(payload.get("ai"), dict):   # 还没保存的改动也拿来测
+                ai.update({k: str(v) for k, v in payload["ai"].items() if k in AI_KEYS and v is not None})
+                k = str(payload["ai"].get("api_key") or "").strip()
+                if k and k != "(已设置)":
+                    ai["api_key"] = k
+            r = ai_msg.test(ai)
+            push_log("测试 AI 话术: " + ("ok " + r["text"] if r.get("ok") else r.get("msg", "")))
+            return self._send(200, r)
         if p == "/api/appeals/list":
             return self._send(200, reply(j_appeals))
         if p == "/api/appeals/run":
@@ -2423,7 +2460,34 @@ def _public_settings(cfg):
     for k in ("wecom", "feishu"):
         if k in out.get("提醒", {}):
             out["提醒"][k] = "(已设置)" if out["提醒"][k] else ""
+    ai = dict(ai_cfg(cfg))
+    ai["api_key"] = "(已设置)" if ai.get("api_key") else ""
+    out["AI话术"] = ai
     return out
+
+
+def ai_cfg(cfg):
+    """[AI话术] 段 + 默认值; 密钥来自 设置.local.ini"""
+    out = dict(ai_msg.DEFAULTS)
+    out.update({k: v for k, v in (cfg.get("AI话术") or {}).items() if v is not None})
+    return out
+
+
+AI_KEYS = ("enabled", "use_in_real", "share", "base_url", "model", "temperature", "max_len", "use_kefu", "kefu_port")
+
+
+def ai_updates(ai):
+    """界面传来的 AI 设置 -> 写 ini 的行; 密钥空着或是「(已设置)」就不动"""
+    upd = []
+    for k in AI_KEYS:
+        if ai.get(k) is not None:
+            upd.append(("AI话术", k, str(ai[k]).strip()))
+    key = str(ai.get("api_key") or "").strip()
+    if ai.get("clear_key"):
+        upd.append(("AI话术", "api_key", ""))
+    elif key and key != "(已设置)":
+        upd.append(("AI话术", "api_key", key))
+    return upd
 
 
 def free_port(start=8765):
